@@ -120,6 +120,7 @@ pub(crate) struct ChatComposer {
     context_window_used_tokens: Option<i64>,
     skills: Option<Vec<SkillMetadata>>,
     dismissed_skill_popup_token: Option<String>,
+    transparent_background: bool,
 }
 
 /// Popup state – at most one can be visible at any time.
@@ -168,6 +169,7 @@ impl ChatComposer {
             context_window_used_tokens: None,
             skills: None,
             dismissed_skill_popup_token: None,
+            transparent_background: false,
         };
         // Apply configuration via the setter to keep side-effects centralized.
         this.set_disable_paste_burst(disable_paste_burst);
@@ -176,6 +178,10 @@ impl ChatComposer {
 
     pub fn set_skill_mentions(&mut self, skills: Option<Vec<SkillMetadata>>) {
         self.skills = skills;
+    }
+
+    pub(crate) fn set_transparent_background(&mut self, transparent: bool) {
+        self.transparent_background = transparent;
     }
 
     fn layout_areas(&self, area: Rect) -> [Rect; 3] {
@@ -1954,7 +1960,11 @@ impl Renderable for ChatComposer {
                 }
             }
         }
-        let style = user_message_style();
+        let style = if self.transparent_background {
+            Style::default()
+        } else {
+            user_message_style()
+        };
         Block::default().style(style).render_ref(composer_rect, buf);
         if !textarea_rect.is_empty() {
             buf.set_span(

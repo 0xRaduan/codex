@@ -8,6 +8,7 @@ use crate::config::types::OtelConfig;
 use crate::config::types::OtelConfigToml;
 use crate::config::types::OtelExporterKind;
 use crate::config::types::SandboxWorkspaceWrite;
+use crate::config::types::ComposerBackground;
 use crate::config::types::ScrollInputMode;
 use crate::config::types::ShellEnvironmentPolicy;
 use crate::config::types::ShellEnvironmentPolicyToml;
@@ -183,6 +184,9 @@ pub struct Config {
 
     /// Show startup tooltips in the TUI welcome screen.
     pub show_tooltips: bool,
+
+    /// Composer (input box) background style in the TUI.
+    pub tui_composer_background: ComposerBackground,
 
     /// Override the events-per-wheel-tick factor for TUI2 scroll normalization.
     ///
@@ -1397,6 +1401,11 @@ impl Config {
                 .unwrap_or_default(),
             animations: cfg.tui.as_ref().map(|t| t.animations).unwrap_or(true),
             show_tooltips: cfg.tui.as_ref().map(|t| t.show_tooltips).unwrap_or(true),
+            tui_composer_background: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.composer_background)
+                .unwrap_or_default(),
             tui_scroll_events_per_tick: cfg.tui.as_ref().and_then(|t| t.scroll_events_per_tick),
             tui_scroll_wheel_lines: cfg.tui.as_ref().and_then(|t| t.scroll_wheel_lines),
             tui_scroll_trackpad_lines: cfg.tui.as_ref().and_then(|t| t.scroll_trackpad_lines),
@@ -1605,6 +1614,7 @@ persistence = "none"
                 scroll_wheel_tick_detect_max_ms: None,
                 scroll_wheel_like_max_duration_ms: None,
                 scroll_invert: false,
+                composer_background: ComposerBackground::Theme,
             }
         );
     }
@@ -3202,6 +3212,7 @@ model_verbosity = "high"
                 tui_notifications: Default::default(),
                 animations: true,
                 show_tooltips: true,
+                tui_composer_background: Default::default(),
                 tui_scroll_events_per_tick: None,
                 tui_scroll_wheel_lines: None,
                 tui_scroll_trackpad_lines: None,
@@ -3285,6 +3296,7 @@ model_verbosity = "high"
             tui_notifications: Default::default(),
             animations: true,
             show_tooltips: true,
+            tui_composer_background: Default::default(),
             tui_scroll_events_per_tick: None,
             tui_scroll_wheel_lines: None,
             tui_scroll_trackpad_lines: None,
@@ -3383,6 +3395,7 @@ model_verbosity = "high"
             tui_notifications: Default::default(),
             animations: true,
             show_tooltips: true,
+            tui_composer_background: Default::default(),
             tui_scroll_events_per_tick: None,
             tui_scroll_wheel_lines: None,
             tui_scroll_trackpad_lines: None,
@@ -3467,6 +3480,7 @@ model_verbosity = "high"
             tui_notifications: Default::default(),
             animations: true,
             show_tooltips: true,
+            tui_composer_background: Default::default(),
             tui_scroll_events_per_tick: None,
             tui_scroll_wheel_lines: None,
             tui_scroll_trackpad_lines: None,
@@ -3794,9 +3808,12 @@ trust_level = "untrusted"
 
 #[cfg(test)]
 mod notifications_tests {
+    use crate::config::types::ComposerBackground;
     use crate::config::types::Notifications;
     use assert_matches::assert_matches;
     use serde::Deserialize;
+
+    use super::ConfigToml;
 
     #[derive(Deserialize, Debug, PartialEq)]
     struct TuiTomlTest {
@@ -3829,6 +3846,19 @@ mod notifications_tests {
         assert_matches!(
             parsed.tui.notifications,
             Notifications::Custom(ref v) if v == &vec!["foo".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_tui_composer_background_transparent() {
+        let toml = r#"
+            [tui]
+            composer_background = "transparent"
+        "#;
+        let parsed: ConfigToml = toml::from_str(toml).expect("deserialize composer_background");
+        assert_eq!(
+            parsed.tui.unwrap().composer_background,
+            ComposerBackground::Transparent
         );
     }
 }

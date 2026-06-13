@@ -9,6 +9,7 @@ use codex_app_server_protocol::AuthMode;
 use codex_backend_client::Client as BackendClient;
 use codex_core::config::Config;
 use codex_core::config::ConstraintResult;
+use codex_core::config::types::ComposerBackground;
 use codex_core::config::types::Notifications;
 use codex_core::features::FEATURES;
 use codex_core::features::Feature;
@@ -1442,6 +1443,10 @@ impl ChatWidget {
                 disable_paste_burst: config.disable_paste_burst,
                 animations_enabled: config.animations,
                 skills: None,
+                composer_transparent_background: matches!(
+                    config.tui_composer_background,
+                    ComposerBackground::Transparent
+                ),
             }),
             active_cell: None,
             config,
@@ -1529,6 +1534,10 @@ impl ChatWidget {
                 disable_paste_burst: config.disable_paste_burst,
                 animations_enabled: config.animations,
                 skills: None,
+                composer_transparent_background: matches!(
+                    config.tui_composer_background,
+                    ComposerBackground::Transparent
+                ),
             }),
             active_cell: None,
             config,

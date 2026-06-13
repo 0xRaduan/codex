@@ -385,6 +385,14 @@ impl Default for ScrollInputMode {
     }
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ComposerBackground {
+    #[default]
+    Theme,
+    Transparent,
+}
+
 /// Collection of settings that are specific to the TUI.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Tui {
@@ -402,6 +410,12 @@ pub struct Tui {
     /// Defaults to `true`.
     #[serde(default = "default_true")]
     pub show_tooltips: bool,
+
+    /// Background style used for the composer (input) box in the TUI.
+    /// - `theme` (default): blend ~10% lighter/darker than the terminal background.
+    /// - `transparent`: do not paint a background; the terminal's background shows through.
+    #[serde(default)]
+    pub composer_background: ComposerBackground,
 
     /// Override the *wheel* event density used to normalize TUI2 scrolling.
     ///
