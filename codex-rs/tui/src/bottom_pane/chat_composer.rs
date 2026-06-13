@@ -1245,6 +1245,23 @@ impl ChatComposer {
                 // If there is neither text nor attachments, suppress submission entirely.
                 let has_attachments = !self.attached_images.is_empty();
                 text = text.trim().to_string();
+
+                // Treat a bare `exit` or `quit` (no leading slash) as a request to leave
+                // the session, matching shell convention. A leading space — the same
+                // escape hatch used for slash commands below — opts out and submits the
+                // word literally to the model.
+                if !input_starts_with_space {
+                    let exit_cmd = match text.as_str() {
+                        "exit" => Some(SlashCommand::Exit),
+                        "quit" => Some(SlashCommand::Quit),
+                        _ => None,
+                    };
+                    if let Some(cmd) = exit_cmd {
+                        // Textarea was already cleared above; nothing else to do.
+                        return (InputResult::Command(cmd), true);
+                    }
+                }
+
                 if let Some((name, _rest)) = parse_slash_name(&text) {
                     let treat_as_plain_text = input_starts_with_space || name.contains('/');
                     if !treat_as_plain_text {
@@ -2837,6 +2854,112 @@ mod tests {
             InputResult::None => panic!("expected Command result for '/init'"),
         }
         assert!(composer.textarea.is_empty(), "composer should be cleared");
+    }
+
+    #[test]
+    fn bare_exit_dispatches_exit_command() {
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEvent;
+        use crossterm::event::KeyModifiers;
+
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let sender = AppEventSender::new(tx);
+        let mut composer = ChatComposer::new(
+            true,
+            sender,
+            false,
+            "Ask Codex to do anything".to_string(),
+            false,
+        );
+
+        type_chars_humanlike(&mut composer, &['e', 'x', 'i', 't']);
+        let (result, _redraw) =
+            composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        match result {
+            InputResult::Command(cmd) => assert_eq!(cmd.command(), "exit"),
+            other => panic!("expected Command(Exit), got {other:?}"),
+        }
+        assert!(composer.textarea.is_empty());
+    }
+
+    #[test]
+    fn bare_quit_dispatches_quit_command() {
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEvent;
+        use crossterm::event::KeyModifiers;
+
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let sender = AppEventSender::new(tx);
+        let mut composer = ChatComposer::new(
+            true,
+            sender,
+            false,
+            "Ask Codex to do anything".to_string(),
+            false,
+        );
+
+        type_chars_humanlike(&mut composer, &['q', 'u', 'i', 't']);
+        let (result, _redraw) =
+            composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        match result {
+            InputResult::Command(cmd) => assert_eq!(cmd.command(), "quit"),
+            other => panic!("expected Command(Quit), got {other:?}"),
+        }
+        assert!(composer.textarea.is_empty());
+    }
+
+    #[test]
+    fn leading_space_exit_submits_literal() {
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEvent;
+        use crossterm::event::KeyModifiers;
+
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let sender = AppEventSender::new(tx);
+        let mut composer = ChatComposer::new(
+            true,
+            sender,
+            false,
+            "Ask Codex to do anything".to_string(),
+            false,
+        );
+
+        type_chars_humanlike(&mut composer, &[' ', 'e', 'x', 'i', 't']);
+        let (result, _redraw) =
+            composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        match result {
+            InputResult::Submitted(text) => assert_eq!(text, "exit"),
+            other => panic!("expected Submitted(\"exit\"), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn exit_with_extra_text_submits_literal() {
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEvent;
+        use crossterm::event::KeyModifiers;
+
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let sender = AppEventSender::new(tx);
+        let mut composer = ChatComposer::new(
+            true,
+            sender,
+            false,
+            "Ask Codex to do anything".to_string(),
+            false,
+        );
+
+        type_chars_humanlike(&mut composer, &['e', 'x', 'i', 't', ' ', 'n', 'o', 'w']);
+        let (result, _redraw) =
+            composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        match result {
+            InputResult::Submitted(text) => assert_eq!(text, "exit now"),
+            other => panic!("expected Submitted(\"exit now\"), got {other:?}"),
+        }
     }
 
     #[test]

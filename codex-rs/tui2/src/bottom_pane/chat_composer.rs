@@ -1159,6 +1159,23 @@ impl ChatComposer {
                 // If there is neither text nor attachments, suppress submission entirely.
                 let has_attachments = !self.attached_images.is_empty();
                 text = text.trim().to_string();
+
+                // Treat a bare `exit` or `quit` (no leading slash) as a request to leave
+                // the session, matching shell convention. A leading space — the same
+                // escape hatch used for slash commands below — opts out and submits the
+                // word literally to the model.
+                if !input_starts_with_space {
+                    let exit_cmd = match text.as_str() {
+                        "exit" => Some(SlashCommand::Exit),
+                        "quit" => Some(SlashCommand::Quit),
+                        _ => None,
+                    };
+                    if let Some(cmd) = exit_cmd {
+                        // Textarea was already cleared above; nothing else to do.
+                        return (InputResult::Command(cmd), true);
+                    }
+                }
+
                 if let Some((name, _rest)) = parse_slash_name(&text) {
                     let treat_as_plain_text = input_starts_with_space || name.contains('/');
                     if !treat_as_plain_text {
