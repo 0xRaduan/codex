@@ -1849,6 +1849,14 @@ impl ChatWidget {
 
     // Returns true if caller should skip rendering this frame (a future frame is scheduled).
     pub(crate) fn handle_paste_burst_tick(&mut self, frame_requester: FrameRequester) -> bool {
+        // Allow deferred approvals to surface once the user has been idle.
+        if self
+            .bottom_pane
+            .flush_deferred_approvals_if_idle(&self.config.features)
+        {
+            self.request_redraw();
+        }
+
         if self.bottom_pane.flush_paste_burst_if_due() {
             // A paste just flushed; request an immediate redraw and skip this frame.
             self.request_redraw();

@@ -1,5 +1,7 @@
 //! Bottom pane: shows the ChatComposer or a BottomPaneView, if one is active.
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crate::app_event_sender::AppEventSender;
 use crate::bottom_pane::queued_user_messages::QueuedUserMessages;
@@ -14,9 +16,14 @@ use codex_core::skills::model::SkillMetadata;
 use codex_file_search::FileMatch;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
+use crossterm::event::KeyEventKind;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::time::Duration;
+
+/// How long after the last composer keystroke we keep newly-arriving approval
+/// requests deferred so they cannot steal in-flight typing.
+const APPROVAL_DEFER_IDLE_THRESHOLD: Duration = Duration::from_millis(750);
 
 mod approval_overlay;
 pub(crate) use approval_overlay::ApprovalOverlay;
@@ -87,6 +94,16 @@ pub(crate) struct BottomPane {
     queued_user_messages: QueuedUserMessages,
     context_window_percent: Option<i64>,
     context_window_used_tokens: Option<i64>,
+
+    /// Time of the last key event routed to the composer. Used to decide
+    /// whether a newly-arriving approval request should be deferred so it does
+    /// not steal in-flight keystrokes from the composer.
+    last_composer_key_at: Option<Instant>,
+
+    /// Approval requests that arrived while the user was actively typing.
+    /// Held here and flushed to a modal overlay once the user has been idle
+    /// for `APPROVAL_DEFER_IDLE_THRESHOLD`.
+    deferred_approvals: VecDeque<ApprovalRequest>,
 }
 
 pub(crate) struct BottomPaneParams {
@@ -136,6 +153,8 @@ impl BottomPane {
             animations_enabled,
             context_window_percent: None,
             context_window_used_tokens: None,
+            last_composer_key_at: None,
+            deferred_approvals: VecDeque::new(),
         }
     }
 
@@ -191,6 +210,15 @@ impl BottomPane {
             self.request_redraw();
             InputResult::None
         } else {
+            // Record activity for the deferred-approval idle window.
+            if matches!(key_event.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+                self.last_composer_key_at = Some(Instant::now());
+                // Keep the deferred-approval flush alive across pure-typing bursts.
+                if !self.deferred_approvals.is_empty() {
+                    self.request_redraw_in(APPROVAL_DEFER_IDLE_THRESHOLD);
+                }
+            }
+
             // If a task is running and a status line is visible, allow Esc to
             // send an interrupt even while the composer has focus.
             if matches!(key_event.code, crossterm::event::KeyCode::Esc)
@@ -216,6 +244,9 @@ impl BottomPane {
     /// Handle Ctrl-C in the bottom pane. If a modal view is active it gets a
     /// chance to consume the event (e.g. to dismiss itself).
     pub(crate) fn on_ctrl_c(&mut self) -> CancellationEvent {
+        // Do not let a deferred approval surface after an explicit interrupt.
+        self.deferred_approvals.clear();
+
         if let Some(view) = self.view_stack.last_mut() {
             let event = view.on_ctrl_c();
             if matches!(event, CancellationEvent::Handled) {
@@ -454,6 +485,8 @@ impl BottomPane {
 
     /// Called when the agent requests user approval.
     pub fn push_approval_request(&mut self, request: ApprovalRequest, features: &Features) {
+        // If an approval overlay is already up, hand the new request to it so
+        // it can queue alongside the current one (unchanged behavior).
         let request = if let Some(view) = self.view_stack.last_mut() {
             match view.try_consume_approval_request(request) {
                 Some(request) => request,
@@ -466,10 +499,81 @@ impl BottomPane {
             request
         };
 
-        // Otherwise create a new approval modal overlay.
+        // No active overlay. If the user has been typing within the idle
+        // window, queue the request and wait for them to pause. This prevents
+        // an unexpected modal from consuming the very next composer keystroke.
+        if self.is_composer_actively_typing() {
+            self.deferred_approvals.push_back(request);
+            self.request_redraw_in(APPROVAL_DEFER_IDLE_THRESHOLD);
+            return;
+        }
+
+        self.show_approval_modal(request, features);
+    }
+
+    fn show_approval_modal(&mut self, request: ApprovalRequest, features: &Features) {
         let modal = ApprovalOverlay::new(request, self.app_event_tx.clone(), features.clone());
         self.pause_status_timer_for_modal();
         self.push_view(Box::new(modal));
+    }
+
+    fn is_composer_actively_typing(&self) -> bool {
+        matches!(
+            self.last_composer_key_at,
+            Some(t) if t.elapsed() < APPROVAL_DEFER_IDLE_THRESHOLD
+        )
+    }
+
+    /// If deferred approval requests are pending and the user has been idle
+    /// for at least `APPROVAL_DEFER_IDLE_THRESHOLD`, surface them now. Returns
+    /// `true` if state changed and the caller should redraw.
+    ///
+    /// Called from the per-frame tick in the chat widget so that approvals
+    /// deferred while the user was typing eventually appear without requiring
+    /// another keypress.
+    pub(crate) fn flush_deferred_approvals_if_idle(&mut self, features: &Features) -> bool {
+        if self.deferred_approvals.is_empty() {
+            return false;
+        }
+        if self.is_composer_actively_typing() {
+            self.request_redraw_in(APPROVAL_DEFER_IDLE_THRESHOLD);
+            return false;
+        }
+
+        // If an overlay was somehow pushed since deferral, feed the queue to it.
+        if let Some(view) = self.view_stack.last_mut() {
+            let mut consumed_any = false;
+            while let Some(req) = self.deferred_approvals.pop_front() {
+                if let Some(rejected) = view.try_consume_approval_request(req) {
+                    self.deferred_approvals.push_front(rejected);
+                    break;
+                }
+                consumed_any = true;
+            }
+            if consumed_any {
+                self.request_redraw();
+            }
+            return consumed_any;
+        }
+
+        // Pop the first deferred request as the active modal, then feed the
+        // remaining ones into the new overlay's internal queue.
+        let Some(first) = self.deferred_approvals.pop_front() else {
+            return false;
+        };
+        self.show_approval_modal(first, features);
+        while let Some(req) = self.deferred_approvals.pop_front() {
+            if let Some(view) = self.view_stack.last_mut() {
+                if let Some(rejected) = view.try_consume_approval_request(req) {
+                    self.deferred_approvals.push_front(rejected);
+                    break;
+                }
+            } else {
+                self.deferred_approvals.push_front(req);
+                break;
+            }
+        }
+        true
     }
 
     fn on_active_view_complete(&mut self) {
@@ -859,5 +963,49 @@ mod tests {
             "status_and_queued_messages_snapshot",
             render_snapshot(&pane, area)
         );
+    }
+
+    #[test]
+    fn approval_request_while_typing_does_not_steal_keys() {
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEvent;
+        use crossterm::event::KeyModifiers;
+
+        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let features = Features::with_defaults();
+        let mut pane = BottomPane::new(BottomPaneParams {
+            app_event_tx: tx,
+            frame_requester: FrameRequester::test_dummy(),
+            has_input_focus: true,
+            enhanced_keys_supported: false,
+            placeholder_text: "Ask Codex".to_string(),
+            disable_paste_burst: true,
+            animations_enabled: false,
+            skills: Some(Vec::new()),
+        });
+
+        // User starts typing.
+        pane.handle_key_event(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+
+        // An approval request arrives mid-typing. It must NOT push an overlay.
+        pane.push_approval_request(exec_request(), &features);
+        assert!(
+            pane.view_stack.is_empty(),
+            "approval modal must not steal focus while user is typing"
+        );
+
+        // The next 'y' must land in the composer (not trigger an approval),
+        // so the view_stack should remain empty after the keystroke.
+        pane.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(
+            pane.view_stack.is_empty(),
+            "approval modal must not appear after 'y' while typing window is still open"
+        );
+
+        // After the idle window elapses, the deferred modal surfaces on the next tick.
+        std::thread::sleep(APPROVAL_DEFER_IDLE_THRESHOLD + Duration::from_millis(50));
+        assert!(pane.flush_deferred_approvals_if_idle(&features));
+        assert!(!pane.view_stack.is_empty(), "modal must surface once idle");
     }
 }
