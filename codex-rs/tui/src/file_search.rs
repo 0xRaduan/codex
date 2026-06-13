@@ -164,10 +164,27 @@ impl FileSearchManager {
     ) {
         let compute_indices = true;
         std::thread::spawn(move || {
-            let matches = file_search::run(
-                &query,
+            // If the user typed a path-like query (e.g. `docs/` or
+            // `docs/foo`), scope the search to that subdirectory and only
+            // fuzzy-match the basename portion. Falls back to a global
+            // fuzzy search when the prefix does not resolve to a directory.
+            let (effective_dir, pattern, path_prefix) =
+                match file_search::split_query_path_prefix(&query) {
+                    (Some(prefix), rest) => {
+                        let candidate = search_dir.join(prefix);
+                        if candidate.is_dir() {
+                            (candidate, rest.to_string(), Some(prefix.to_string()))
+                        } else {
+                            (search_dir.clone(), query.clone(), None)
+                        }
+                    }
+                    (None, _) => (search_dir.clone(), query.clone(), None),
+                };
+
+            let mut matches = file_search::run(
+                &pattern,
                 MAX_FILE_SEARCH_RESULTS,
-                &search_dir,
+                &effective_dir,
                 Vec::new(),
                 NUM_FILE_SEARCH_THREADS,
                 cancellation_token.clone(),
@@ -176,6 +193,20 @@ impl FileSearchManager {
             )
             .map(|res| res.matches)
             .unwrap_or_default();
+
+            // Reattach the directory prefix so that selecting a result
+            // inserts the full path the user originally referenced.
+            if let Some(prefix) = path_prefix.as_deref() {
+                let prefix_char_len = prefix.chars().count() as u32;
+                for m in &mut matches {
+                    m.path = format!("{prefix}{}", m.path);
+                    if let Some(indices) = m.indices.as_mut() {
+                        for idx in indices.iter_mut() {
+                            *idx += prefix_char_len;
+                        }
+                    }
+                }
+            }
 
             let is_cancelled = cancellation_token.load(Ordering::Relaxed);
             if !is_cancelled {

@@ -48,6 +48,30 @@ pub fn file_name_from_path(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// Splits a `@`-mention style query into a relative directory prefix and the
+/// remaining basename portion to fuzzy-match against.
+///
+/// Examples:
+/// - `"docs/"`            → (`Some("docs/")`,        `""`)
+/// - `"docs/foo"`         → (`Some("docs/")`,        `"foo"`)
+/// - `"src/api/handler"`  → (`Some("src/api/")`,     `"handler"`)
+/// - `"foo"`              → (`None,                  `"foo"`)
+///
+/// Absolute paths (starting with `/`) are not treated as having a scoping
+/// prefix; callers should fall back to a global search for those.
+pub fn split_query_path_prefix(query: &str) -> (Option<&str>, &str) {
+    if query.starts_with('/') {
+        return (None, query);
+    }
+    match query.rfind('/') {
+        Some(idx) => {
+            let (prefix, rest) = query.split_at(idx + 1);
+            (Some(prefix), rest)
+        }
+        None => (None, query),
+    }
+}
+
 #[derive(Debug)]
 pub struct FileSearchResults {
     pub matches: Vec<FileMatch>,
@@ -425,6 +449,18 @@ mod tests {
     }
 
     #[test]
+    fn verify_empty_pattern_matches_everything() {
+        let mut utf32buf = Vec::<char>::new();
+        let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
+        let pattern = create_pattern("");
+        let haystack: Utf32Str<'_> = Utf32Str::new("anything.rs", &mut utf32buf);
+        // An empty pattern (no atoms) should match every line, used by
+        // path-prefix queries like `@docs/` that want every file under the
+        // prefix listed.
+        assert!(pattern.score(haystack, &mut matcher).is_some());
+    }
+
+    #[test]
     fn tie_breakers_sort_by_path_when_scores_equal() {
         let mut matches = vec![
             (100, "b_path".to_string()),
@@ -452,5 +488,30 @@ mod tests {
     #[test]
     fn file_name_from_path_falls_back_to_full_path() {
         assert_eq!(file_name_from_path(""), "");
+    }
+
+    #[test]
+    fn split_query_path_prefix_no_separator() {
+        assert_eq!(split_query_path_prefix("foo"), (None, "foo"));
+        assert_eq!(split_query_path_prefix(""), (None, ""));
+    }
+
+    #[test]
+    fn split_query_path_prefix_with_trailing_slash() {
+        assert_eq!(split_query_path_prefix("docs/"), (Some("docs/"), ""));
+    }
+
+    #[test]
+    fn split_query_path_prefix_with_basename() {
+        assert_eq!(split_query_path_prefix("docs/foo"), (Some("docs/"), "foo"));
+        assert_eq!(
+            split_query_path_prefix("src/api/handler"),
+            (Some("src/api/"), "handler")
+        );
+    }
+
+    #[test]
+    fn split_query_path_prefix_absolute_path_is_global() {
+        assert_eq!(split_query_path_prefix("/etc/passwd"), (None, "/etc/passwd"));
     }
 }

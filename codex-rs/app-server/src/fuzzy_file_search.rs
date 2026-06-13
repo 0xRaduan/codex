@@ -37,21 +37,38 @@ pub(crate) async fn run_fuzzy_file_search(
     let mut join_set = JoinSet::new();
 
     for root in roots {
-        let search_dir = PathBuf::from(&root);
+        let root_dir = PathBuf::from(&root);
         let query = query.clone();
         let cancel_flag = cancellation_flag.clone();
         join_set.spawn_blocking(move || {
+            // Scope the search to the directory prefix the user typed
+            // (e.g. `docs/foo` searches within `<root>/docs/`). Falls back
+            // to a global fuzzy search when no prefix is present or the
+            // directory does not exist.
+            let (effective_dir, pattern, path_prefix) =
+                match file_search::split_query_path_prefix(&query) {
+                    (Some(prefix), rest) => {
+                        let candidate = root_dir.join(prefix);
+                        if candidate.is_dir() {
+                            (candidate, rest.to_string(), Some(prefix.to_string()))
+                        } else {
+                            (root_dir.clone(), query.clone(), None)
+                        }
+                    }
+                    (None, _) => (root_dir.clone(), query.clone(), None),
+                };
+
             match file_search::run(
-                query.as_str(),
+                pattern.as_str(),
                 limit_per_root,
-                &search_dir,
+                &effective_dir,
                 Vec::new(),
                 threads,
                 cancel_flag,
                 COMPUTE_INDICES,
                 true,
             ) {
-                Ok(res) => Ok((root, res)),
+                Ok(res) => Ok((root, path_prefix, res)),
                 Err(err) => Err((root, err)),
             }
         });
@@ -59,8 +76,20 @@ pub(crate) async fn run_fuzzy_file_search(
 
     while let Some(res) = join_set.join_next().await {
         match res {
-            Ok(Ok((root, res))) => {
-                for m in res.matches {
+            Ok(Ok((root, path_prefix, res))) => {
+                let prefix_char_len = path_prefix
+                    .as_deref()
+                    .map(|p| p.chars().count() as u32)
+                    .unwrap_or(0);
+                for mut m in res.matches {
+                    if let Some(prefix) = path_prefix.as_deref() {
+                        m.path = format!("{prefix}{}", m.path);
+                        if let Some(indices) = m.indices.as_mut() {
+                            for idx in indices.iter_mut() {
+                                *idx += prefix_char_len;
+                            }
+                        }
+                    }
                     let path = m.path;
                     let file_name = file_search::file_name_from_path(&path);
                     let result = FuzzyFileSearchResult {
