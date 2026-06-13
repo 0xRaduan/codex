@@ -342,7 +342,11 @@ where
     }
 
     fn soft_break(&mut self) {
-        self.push_line(Line::default());
+        // Render Markdown soft breaks (bare `\n` inside a paragraph) as a single space,
+        // matching CommonMark/HTML convention. This lets the destination wrapper
+        // (AgentMessageCell::display_lines, etc.) reflow paragraphs to the actual
+        // terminal width instead of preserving the model's narrow line breaks.
+        self.push_span(Span::from(" "));
     }
 
     fn start_list(&mut self, index: Option<u64>) {

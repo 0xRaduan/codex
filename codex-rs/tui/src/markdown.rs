@@ -34,10 +34,7 @@ mod tests {
         let rendered = lines_to_strings(&out);
         assert_eq!(
             rendered,
-            vec![
-                "Before 【F:/x.rs†L1】".to_string(),
-                "After 【F:/x.rs†L3】".to_string()
-            ]
+            vec!["Before 【F:/x.rs†L1】 After 【F:/x.rs†L3】".to_string()]
         );
     }
 

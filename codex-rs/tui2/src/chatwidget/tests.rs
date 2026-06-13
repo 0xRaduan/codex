@@ -1010,7 +1010,10 @@ async fn streaming_final_answer_keeps_task_running_state() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(None).await;
 
     chat.on_task_started();
-    chat.on_agent_message_delta("Final answer line\n".to_string());
+    // Include a paragraph break so the streamer can commit the first line. With
+    // soft breaks rendered as spaces, the trailing line of a buffer is held back
+    // until a block boundary lets it be confirmed complete.
+    chat.on_agent_message_delta("Final answer line\n\nMore.\n".to_string());
     chat.on_commit_tick();
 
     assert!(chat.bottom_pane.is_task_running());

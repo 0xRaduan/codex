@@ -30,8 +30,12 @@ impl MarkdownStreamCollector {
     }
 
     /// Render the full buffer and return only the newly completed logical lines
-    /// since the last commit. When the buffer does not end with a newline, the
-    /// final rendered line is considered incomplete and is not emitted.
+    /// since the last commit. The last rendered line is always held back: with
+    /// Markdown soft breaks now rendered as spaces (so a paragraph collapses to
+    /// a single logical line), the trailing line could still grow when more
+    /// input arrives — emitting it here would let it diverge from the final
+    /// render and silently drop content. Only `finalize_and_drain` emits the
+    /// final line.
     pub fn commit_complete_lines(&mut self) -> Vec<Line<'static>> {
         let source = self.buffer.clone();
         let last_newline_idx = source.rfind('\n');
@@ -43,11 +47,7 @@ impl MarkdownStreamCollector {
         let mut rendered: Vec<Line<'static>> = Vec::new();
         markdown::append_markdown(&source, self.width, &mut rendered);
         let mut complete_line_count = rendered.len();
-        if complete_line_count > 0
-            && crate::render::line_utils::is_blank_line_spaces_only(
-                &rendered[complete_line_count - 1],
-            )
-        {
+        if complete_line_count > 0 {
             complete_line_count -= 1;
         }
 
@@ -127,8 +127,13 @@ mod tests {
         let out = c.commit_complete_lines();
         assert!(out.is_empty(), "should not commit without newline");
         c.push_delta("!\n");
+        // The last rendered line is held back during streaming (it could still
+        // be soft-broken by future input). The held-back line is emitted by
+        // `finalize_and_drain`.
         let out2 = c.commit_complete_lines();
-        assert_eq!(out2.len(), 1, "one completed line after newline");
+        assert!(out2.is_empty(), "streamer holds back the trailing line");
+        let out3 = c.finalize_and_drain();
+        assert_eq!(out3.len(), 1, "finalize emits the held-back line");
     }
 
     #[tokio::test]
@@ -252,27 +257,15 @@ mod tests {
     #[tokio::test]
     async fn heading_starts_on_new_line_when_following_paragraph() {
         // Stream a paragraph line, then a heading on the next line.
-        // Expect two distinct rendered lines: "Hello." and "Heading".
+        // The streamer holds back the last rendered line on each commit (so a
+        // soft break in a future chunk can still merge into it). The heading
+        // arriving in the second chunk forms a block boundary, which makes the
+        // earlier paragraph and its trailing blank "complete" and ready to
+        // commit; the heading itself is held back until finalize.
         let mut c = super::MarkdownStreamCollector::new(None);
         c.push_delta("Hello.\n");
         let out1 = c.commit_complete_lines();
-        let s1: Vec<String> = out1
-            .iter()
-            .map(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.content.clone())
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .collect();
-        assert_eq!(
-            out1.len(),
-            1,
-            "first commit should contain only the paragraph line, got {}: {:?}",
-            out1.len(),
-            s1
-        );
+        assert!(out1.is_empty(), "trailing line held back");
 
         c.push_delta("## Heading\n");
         let out2 = c.commit_complete_lines();
@@ -288,36 +281,12 @@ mod tests {
             .collect();
         assert_eq!(
             s2,
-            vec!["", "## Heading"],
-            "expected a blank separator then the heading line"
+            vec!["Hello.", ""],
+            "expected the paragraph then a blank separator before the held-back heading"
         );
 
-        let line_to_string = |l: &ratatui::text::Line<'_>| -> String {
-            l.spans
-                .iter()
-                .map(|s| s.content.clone())
-                .collect::<Vec<_>>()
-                .join("")
-        };
-
-        assert_eq!(line_to_string(&out1[0]), "Hello.");
-        assert_eq!(line_to_string(&out2[1]), "## Heading");
-    }
-
-    #[tokio::test]
-    async fn heading_not_inlined_when_split_across_chunks() {
-        // Paragraph without trailing newline, then a chunk that starts with the newline
-        // and the heading text, then a final newline. The collector should first commit
-        // only the paragraph line, and later commit the heading as its own line.
-        let mut c = super::MarkdownStreamCollector::new(None);
-        c.push_delta("Sounds good!");
-        // No commit yet
-        assert!(c.commit_complete_lines().is_empty());
-
-        // Introduce the newline that completes the paragraph and the start of the heading.
-        c.push_delta("\n## Adding Bird subcommand");
-        let out1 = c.commit_complete_lines();
-        let s1: Vec<String> = out1
+        let out3 = c.finalize_and_drain();
+        let s3: Vec<String> = out3
             .iter()
             .map(|l| {
                 l.spans
@@ -327,11 +296,29 @@ mod tests {
                     .join("")
             })
             .collect();
-        assert_eq!(
-            s1,
-            vec!["Sounds good!"],
-            "expected paragraph followed by blank separator before heading chunk"
-        );
+        assert_eq!(s3, vec!["## Heading"], "finalize emits the heading");
+    }
+
+    #[tokio::test]
+    async fn heading_not_inlined_when_split_across_chunks() {
+        // Paragraph without trailing newline, then a chunk that starts with the
+        // newline and the heading text, then a final newline. The streamer
+        // holds back the last rendered line on each commit. When the source up
+        // to the last newline only contains the paragraph, that single line is
+        // held back. Once the heading completes (forming a new block), the
+        // paragraph and its trailing blank separator become "complete" and
+        // commit; the heading itself is held back until finalize.
+        let mut c = super::MarkdownStreamCollector::new(None);
+        c.push_delta("Sounds good!");
+        // No commit yet
+        assert!(c.commit_complete_lines().is_empty());
+
+        // Introduce the newline that completes the paragraph and the start of the heading.
+        c.push_delta("\n## Adding Bird subcommand");
+        // Source up to the last newline is just "Sounds good!\n"; that single
+        // rendered line is held back.
+        let out1 = c.commit_complete_lines();
+        assert!(out1.is_empty(), "single rendered line is held back");
 
         // Now finish the heading line with the trailing newline.
         c.push_delta("\n");
@@ -348,9 +335,22 @@ mod tests {
             .collect();
         assert_eq!(
             s2,
-            vec!["", "## Adding Bird subcommand"],
-            "expected the heading line only on the final commit"
+            vec!["Sounds good!", ""],
+            "paragraph and blank separator commit; heading is held back"
         );
+
+        let out3 = c.finalize_and_drain();
+        let s3: Vec<String> = out3
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.clone())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .collect();
+        assert_eq!(s3, vec!["## Adding Bird subcommand"]);
 
         // Sanity check raw markdown rendering for a simple line does not produce spurious extras.
         let mut rendered: Vec<ratatui::text::Line<'static>> = Vec::new();
