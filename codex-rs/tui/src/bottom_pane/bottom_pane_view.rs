@@ -34,4 +34,8 @@ pub(crate) trait BottomPaneView: Renderable {
     ) -> Option<ApprovalRequest> {
         Some(request)
     }
+
+    /// Skip the input grace period. Used in tests to allow immediate key input.
+    #[cfg(test)]
+    fn bypass_grace_period(&mut self) {}
 }

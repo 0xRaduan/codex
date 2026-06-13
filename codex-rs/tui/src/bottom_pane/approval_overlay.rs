@@ -1,10 +1,17 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use crate::bottom_pane::BottomPaneView;
 use crate::bottom_pane::CancellationEvent;
+
+/// How long after an approval overlay first appears before it accepts decision
+/// shortcuts. This prevents in-flight keystrokes typed in the composer from
+/// accidentally confirming or denying a prompt that appeared mid-typing.
+const APPROVAL_INPUT_GRACE_PERIOD: Duration = Duration::from_millis(500);
 use crate::bottom_pane::list_selection_view::ListSelectionView;
 use crate::bottom_pane::list_selection_view::SelectionItem;
 use crate::bottom_pane::list_selection_view::SelectionViewParams;
@@ -69,6 +76,8 @@ pub(crate) struct ApprovalOverlay {
     current_complete: bool,
     done: bool,
     features: Features,
+    /// When the overlay was first shown; used to enforce the input grace period.
+    appeared_at: Instant,
 }
 
 impl ApprovalOverlay {
@@ -83,6 +92,7 @@ impl ApprovalOverlay {
             current_complete: false,
             done: false,
             features,
+            appeared_at: Instant::now(),
         };
         view.set_current(request);
         view
@@ -263,6 +273,16 @@ impl ApprovalOverlay {
 
 impl BottomPaneView for ApprovalOverlay {
     fn handle_key_event(&mut self, key_event: KeyEvent) {
+        // Grace period: for APPROVAL_INPUT_GRACE_PERIOD after the overlay first
+        // appears, only navigation keys are forwarded so that in-flight keystrokes
+        // typed in the composer cannot accidentally confirm or deny the prompt.
+        if self.appeared_at.elapsed() < APPROVAL_INPUT_GRACE_PERIOD {
+            match key_event.code {
+                KeyCode::Up | KeyCode::Down => self.list.handle_key_event(key_event),
+                _ => {}
+            }
+            return;
+        }
         if self.try_handle_shortcut(&key_event) {
             return;
         }
@@ -270,6 +290,12 @@ impl BottomPaneView for ApprovalOverlay {
         if let Some(idx) = self.list.take_last_selected_index() {
             self.apply_selection(idx);
         }
+    }
+
+    #[cfg(test)]
+    fn bypass_grace_period(&mut self) {
+        self.appeared_at =
+            Instant::now() - (APPROVAL_INPUT_GRACE_PERIOD + Duration::from_millis(1));
     }
 
     fn on_ctrl_c(&mut self) -> CancellationEvent {
@@ -543,6 +569,37 @@ mod tests {
     }
 
     #[test]
+    fn grace_period_blocks_decision_shortcuts() {
+        let (tx, mut rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx);
+        let mut view = ApprovalOverlay::new(make_exec_request(), tx, Features::with_defaults());
+
+        // Press 'y' immediately — within the grace period, no decision should fire.
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(
+            !view.is_complete(),
+            "overlay must not complete during the grace period"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "no decision op should be emitted during the grace period"
+        );
+
+        // After bypassing the grace period the shortcut should work normally.
+        view.bypass_grace_period();
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(view.is_complete(), "overlay should complete after grace period");
+        let mut saw_op = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, AppEvent::CodexOp(_)) {
+                saw_op = true;
+                break;
+            }
+        }
+        assert!(saw_op, "expected a decision op after the grace period");
+    }
+
+    #[test]
     fn ctrl_c_aborts_and_clears_queue() {
         let (tx, _rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx);
@@ -559,6 +616,7 @@ mod tests {
         let tx = AppEventSender::new(tx);
         let mut view = ApprovalOverlay::new(make_exec_request(), tx, Features::with_defaults());
         assert!(!view.is_complete());
+        view.bypass_grace_period();
         view.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         // We expect at least one CodexOp message in the queue.
         let mut saw_op = false;
@@ -587,6 +645,7 @@ mod tests {
             tx,
             Features::with_defaults(),
         );
+        view.bypass_grace_period();
         view.handle_key_event(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
         let mut saw_op = false;
         while let Ok(ev) = rx.try_recv() {
@@ -698,6 +757,7 @@ mod tests {
         let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx_raw);
         let mut view = ApprovalOverlay::new(make_exec_request(), tx, Features::with_defaults());
+        view.bypass_grace_period();
         view.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         assert!(

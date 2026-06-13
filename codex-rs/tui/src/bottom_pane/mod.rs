@@ -320,6 +320,15 @@ impl BottomPane {
         self.ctrl_c_quit_hint
     }
 
+    /// Skip the input grace period on the top view. Used in tests to allow
+    /// immediate key input without waiting for the grace period to expire.
+    #[cfg(test)]
+    pub(crate) fn bypass_approval_grace_period(&mut self) {
+        if let Some(view) = self.view_stack.last_mut() {
+            view.bypass_grace_period();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn status_indicator_visible(&self) -> bool {
         self.status.is_some()
@@ -701,6 +710,9 @@ mod tests {
 
         // Push an approval modal (e.g., command approval) which should hide the status view.
         pane.push_approval_request(exec_request(), &features);
+
+        // Bypass the input grace period so the test key press is accepted immediately.
+        pane.bypass_approval_grace_period();
 
         // Simulate pressing 'n' (No) on the modal.
         use crossterm::event::KeyCode;
