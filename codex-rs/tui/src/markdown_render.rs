@@ -342,7 +342,15 @@ where
     }
 
     fn soft_break(&mut self) {
-        self.push_line(Line::default());
+        // CommonMark: a soft break is a space when reflowing is active so
+        // that the terminal width (not the model's source line breaks) controls
+        // wrapping. This lets wide terminals use the full available width.
+        let style = self.inline_styles.last().copied().unwrap_or_default();
+        if self.current_line_content.is_some() {
+            self.push_span(Span::styled(" ".to_string(), style));
+        } else {
+            self.push_line(Line::default());
+        }
     }
 
     fn start_list(&mut self, index: Option<u64>) {

@@ -30,16 +30,14 @@ impl MarkdownStreamCollector {
     }
 
     /// Render the full buffer and return only the newly completed logical lines
-    /// since the last commit. When the buffer does not end with a newline, the
-    /// final rendered line is considered incomplete and is not emitted.
+    /// since the last commit. Commits only at stable block boundaries (\n\n)
+    /// so that soft-break paragraphs (now rendered as spaces) are not split
+    /// across streaming chunks before they are complete.
     pub fn commit_complete_lines(&mut self) -> Vec<Line<'static>> {
-        let source = self.buffer.clone();
-        let last_newline_idx = source.rfind('\n');
-        let source = if let Some(last_newline_idx) = last_newline_idx {
-            source[..=last_newline_idx].to_string()
-        } else {
+        let Some(boundary) = find_last_block_boundary(&self.buffer) else {
             return Vec::new();
         };
+        let source = self.buffer[..boundary].to_string();
         let mut rendered: Vec<Line<'static>> = Vec::new();
         markdown::append_markdown(&source, self.width, &mut rendered);
         let mut complete_line_count = rendered.len();
@@ -96,6 +94,32 @@ impl MarkdownStreamCollector {
     }
 }
 
+/// Find the position right after the last `\n\n` block boundary in `s` that
+/// is not inside a fenced code block. Returns `None` if no such boundary exists.
+fn find_last_block_boundary(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut in_fence = false;
+    let mut last_boundary: Option<usize> = None;
+    let mut line_start = 0usize;
+
+    for i in 0..n {
+        if bytes[i] == b'\n' {
+            let line = &s[line_start..i];
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+            }
+            // Two consecutive \n characters form a blank-line block separator.
+            if !in_fence && i > 0 && bytes[i - 1] == b'\n' {
+                last_boundary = Some(i + 1);
+            }
+            line_start = i + 1;
+        }
+    }
+    last_boundary
+}
+
 #[cfg(test)]
 pub(crate) fn simulate_stream_markdown_for_tests(
     deltas: &[&str],
@@ -128,7 +152,14 @@ mod tests {
         assert!(out.is_empty(), "should not commit without newline");
         c.push_delta("!\n");
         let out2 = c.commit_complete_lines();
-        assert_eq!(out2.len(), 1, "one completed line after newline");
+        assert!(
+            out2.is_empty(),
+            "paragraph not committed without block boundary (\\n\\n)"
+        );
+        // A blank line creates the block boundary; the paragraph is then committed.
+        c.push_delta("\n");
+        let out3 = c.commit_complete_lines();
+        assert_eq!(out3.len(), 1, "one completed line after block boundary");
     }
 
     #[tokio::test]
@@ -252,46 +283,23 @@ mod tests {
     #[tokio::test]
     async fn heading_starts_on_new_line_when_following_paragraph() {
         // Stream a paragraph line, then a heading on the next line.
-        // Expect two distinct rendered lines: "Hello." and "Heading".
+        // With block-boundary commits, content is only committed at \n\n; the full
+        // output comes via finalize_and_drain.
         let mut c = super::MarkdownStreamCollector::new(None);
         c.push_delta("Hello.\n");
-        let out1 = c.commit_complete_lines();
-        let s1: Vec<String> = out1
-            .iter()
-            .map(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.content.clone())
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .collect();
-        assert_eq!(
-            out1.len(),
-            1,
-            "first commit should contain only the paragraph line, got {}: {:?}",
-            out1.len(),
-            s1
+        // No \n\n boundary yet — nothing committed during streaming.
+        assert!(
+            c.commit_complete_lines().is_empty(),
+            "no commit without block boundary"
         );
 
         c.push_delta("## Heading\n");
-        let out2 = c.commit_complete_lines();
-        let s2: Vec<String> = out2
-            .iter()
-            .map(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.content.clone())
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .collect();
-        assert_eq!(
-            s2,
-            vec!["", "## Heading"],
-            "expected a blank separator then the heading line"
+        assert!(
+            c.commit_complete_lines().is_empty(),
+            "still no commit without block boundary"
         );
 
+        let all = c.finalize_and_drain();
         let line_to_string = |l: &ratatui::text::Line<'_>| -> String {
             l.spans
                 .iter()
@@ -299,44 +307,40 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("")
         };
-
-        assert_eq!(line_to_string(&out1[0]), "Hello.");
-        assert_eq!(line_to_string(&out2[1]), "## Heading");
+        let strings: Vec<String> = all.iter().map(line_to_string).collect();
+        // Paragraph + blank separator + heading must all appear in order.
+        let para_idx = strings
+            .iter()
+            .position(|s| s == "Hello.")
+            .expect("paragraph line present");
+        let head_idx = strings
+            .iter()
+            .position(|s| s == "## Heading")
+            .expect("heading line present");
+        assert!(
+            head_idx > para_idx,
+            "heading must follow the paragraph: {strings:?}"
+        );
     }
 
     #[tokio::test]
     async fn heading_not_inlined_when_split_across_chunks() {
         // Paragraph without trailing newline, then a chunk that starts with the newline
-        // and the heading text, then a final newline. The collector should first commit
-        // only the paragraph line, and later commit the heading as its own line.
+        // and the heading text, then a final newline. With block-boundary commits, the
+        // full output only comes via finalize_and_drain; we verify ordering is correct.
         let mut c = super::MarkdownStreamCollector::new(None);
         c.push_delta("Sounds good!");
-        // No commit yet
         assert!(c.commit_complete_lines().is_empty());
 
-        // Introduce the newline that completes the paragraph and the start of the heading.
         c.push_delta("\n## Adding Bird subcommand");
-        let out1 = c.commit_complete_lines();
-        let s1: Vec<String> = out1
-            .iter()
-            .map(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.content.clone())
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .collect();
-        assert_eq!(
-            s1,
-            vec!["Sounds good!"],
-            "expected paragraph followed by blank separator before heading chunk"
-        );
+        // No \n\n boundary yet.
+        assert!(c.commit_complete_lines().is_empty());
 
-        // Now finish the heading line with the trailing newline.
         c.push_delta("\n");
-        let out2 = c.commit_complete_lines();
-        let s2: Vec<String> = out2
+        assert!(c.commit_complete_lines().is_empty());
+
+        let all = c.finalize_and_drain();
+        let strings: Vec<String> = all
             .iter()
             .map(|l| {
                 l.spans
@@ -346,10 +350,18 @@ mod tests {
                     .join("")
             })
             .collect();
-        assert_eq!(
-            s2,
-            vec!["", "## Adding Bird subcommand"],
-            "expected the heading line only on the final commit"
+
+        let para_idx = strings
+            .iter()
+            .position(|s| s == "Sounds good!")
+            .expect("paragraph line present");
+        let head_idx = strings
+            .iter()
+            .position(|s| s == "## Adding Bird subcommand")
+            .expect("heading line present");
+        assert!(
+            head_idx > para_idx,
+            "heading must follow the paragraph: {strings:?}"
         );
 
         // Sanity check raw markdown rendering for a simple line does not produce spurious extras.

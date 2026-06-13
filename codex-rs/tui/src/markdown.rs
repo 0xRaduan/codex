@@ -28,16 +28,14 @@ mod tests {
 
     #[test]
     fn citations_render_as_plain_text() {
+        // Soft break between citation and next text is now a space.
         let src = "Before 【F:/x.rs†L1】\nAfter 【F:/x.rs†L3】\n";
         let mut out = Vec::new();
         append_markdown(src, None, &mut out);
         let rendered = lines_to_strings(&out);
         assert_eq!(
             rendered,
-            vec![
-                "Before 【F:/x.rs†L1】".to_string(),
-                "After 【F:/x.rs†L3】".to_string()
-            ]
+            vec!["Before 【F:/x.rs†L1】 After 【F:/x.rs†L3】".to_string()]
         );
     }
 

@@ -22,9 +22,10 @@ fn paragraph_single() {
 
 #[test]
 fn paragraph_soft_break() {
+    // Soft breaks are now rendered as spaces so the terminal width controls wrapping.
     assert_eq!(
         render_markdown_text("Hello\nWorld"),
-        Text::from_iter(["Hello", "World"])
+        Text::from(Line::from_iter(["Hello", " ", "World"]))
     );
 }
 
@@ -65,7 +66,7 @@ fn blockquote_single() {
 
 #[test]
 fn blockquote_soft_break() {
-    // Soft break via lazy continuation should render as a new line in blockquotes.
+    // Soft breaks are now rendered as spaces; lazy continuation joins on one line.
     let text = render_markdown_text("> This is a blockquote\nwith a soft break\n");
     let lines: Vec<String> = text
         .lines
@@ -79,10 +80,7 @@ fn blockquote_soft_break() {
         .collect();
     assert_eq!(
         lines,
-        vec![
-            "> This is a blockquote".to_string(),
-            "> with a soft break".to_string()
-        ]
+        vec!["> This is a blockquote with a soft break".to_string()]
     );
 }
 
@@ -315,7 +313,8 @@ fn list_item_blockquote_then_text() {
                 .collect::<String>()
         })
         .collect();
-    assert_eq!(lines, vec!["1. > quoted", "   > after"]);
+    // Soft break inside blockquote is now a space.
+    assert_eq!(lines, vec!["1. > quoted after"]);
 }
 
 #[test]
@@ -332,7 +331,8 @@ fn list_item_text_blockquote_text() {
                 .collect::<String>()
         })
         .collect();
-    assert_eq!(lines, vec!["1. before", "   > quoted", "   > after"]);
+    // Soft break inside blockquote is now a space.
+    assert_eq!(lines, vec!["1. before", "   > quoted after"]);
 }
 
 #[test]
@@ -545,10 +545,8 @@ fn loose_list_item_multiple_paragraphs() {
 fn tight_item_with_soft_break() {
     let md = "- item line1\n  item line2\n";
     let text = render_markdown_text(md);
-    let expected = Text::from_iter([
-        Line::from_iter(["- ", "item line1"]),
-        Line::from_iter(["  ", "item line2"]),
-    ]);
+    // Soft break inside a list-item paragraph is now a space.
+    let expected = Text::from(Line::from_iter(["- ", "item line1", " ", "item line2"]));
     assert_eq!(text, expected);
 }
 
@@ -591,10 +589,13 @@ fn mixed_tight_then_loose_in_one_list() {
 fn ordered_item_with_indented_continuation_is_tight() {
     let md = "1. Foo\n   Bar\n";
     let text = render_markdown_text(md);
-    let expected = Text::from_iter([
-        Line::from_iter(["1. ".light_blue(), "Foo".into()]),
-        Line::from_iter(["   ", "Bar"]),
-    ]);
+    // Soft break inside a list-item paragraph is now a space.
+    let expected = Text::from(Line::from_iter([
+        "1. ".light_blue(),
+        "Foo".into(),
+        " ".into(),
+        "Bar".into(),
+    ]));
     assert_eq!(text, expected);
 }
 
@@ -924,10 +925,15 @@ fn html_block_is_verbatim_multiline() {
 fn html_in_tight_ordered_item_soft_breaks_with_space() {
     let md = "1. Foo\n   <i>Bar</i>\n";
     let text = render_markdown_text(md);
-    let expected = Text::from_iter([
-        Line::from_iter(["1. ".light_blue(), "Foo".into()]),
-        Line::from_iter(["   ", "<i>", "Bar", "</i>"]),
-    ]);
+    // Soft break before inline HTML is now a space; all on one line.
+    let expected = Text::from(Line::from_iter([
+        "1. ".light_blue(),
+        "Foo".into(),
+        " ".into(),
+        "<i>".into(),
+        "Bar".into(),
+        "</i>".into(),
+    ]));
     assert_eq!(text, expected);
 }
 
@@ -957,13 +963,13 @@ fn unordered_item_continuation_paragraph_is_indented() {
                 .collect::<String>()
         })
         .collect();
+    // Soft break inside continuation paragraph is now a space.
     assert_eq!(
         lines,
         vec![
             "- Intro".to_string(),
             String::new(),
-            "  Continuation paragraph line 1".to_string(),
-            "  Continuation paragraph line 2".to_string(),
+            "  Continuation paragraph line 1 Continuation paragraph line 2".to_string(),
         ]
     );
 }

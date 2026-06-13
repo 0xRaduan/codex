@@ -1050,7 +1050,9 @@ async fn streaming_final_answer_keeps_task_running_state() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(None).await;
 
     chat.on_task_started();
-    chat.on_agent_message_delta("Final answer line\n".to_string());
+    // A blank line after the content creates a block boundary so commit_complete_lines
+    // flushes the paragraph immediately, hiding the status indicator on the next tick.
+    chat.on_agent_message_delta("Final answer line\n\n".to_string());
     chat.on_commit_tick();
 
     assert!(chat.bottom_pane.is_task_running());
