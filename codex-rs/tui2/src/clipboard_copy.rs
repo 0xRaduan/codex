@@ -49,8 +49,29 @@ impl ClipboardManager for ArboardClipboardManager {
                 "clipboard is not available in this environment".to_string(),
             ));
         };
-        cb.set_text(text)
-            .map_err(|e| ClipboardError::WriteFailed(e.to_string()))
+
+        #[cfg(target_os = "linux")]
+        {
+            // On Linux the X11 SELECTION / Wayland data-source is owned by the
+            // calling process. If we drop the Clipboard before the receiver
+            // finishes reading (common for long CJK payloads that trigger the
+            // X11 INCR chunked-transfer protocol), the receiver may fall back to
+            // the legacy `STRING` target whose bytes get decoded as Latin-1,
+            // producing garbled text. Fork a short-lived owner via `wait()` so
+            // the UTF-8 bytes stay authoritative until another process takes
+            // ownership of the selection.
+            use arboard::SetExtLinux;
+            cb.set()
+                .wait()
+                .text(text)
+                .map_err(|e| ClipboardError::WriteFailed(e.to_string()))
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            cb.set_text(text)
+                .map_err(|e| ClipboardError::WriteFailed(e.to_string()))
+        }
     }
 }
 

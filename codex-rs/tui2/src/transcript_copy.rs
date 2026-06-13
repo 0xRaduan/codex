@@ -709,6 +709,65 @@ mod tests {
     }
 
     #[test]
+    fn copy_selection_preserves_long_wrapped_cjk() {
+        use crate::history_cell::AgentMessageCell;
+
+        // A long CJK paragraph that must wrap across multiple visual rows at
+        // width=20 (each CJK glyph is width=2, so each wrapped row holds ~9
+        // glyphs after the 2-col gutter).
+        let source = "我建议下一步去查看代码具体来说可以从文档开始然后阅读测试用例最后修改实现。";
+        let cell: Arc<dyn HistoryCell> =
+            Arc::new(AgentMessageCell::new(vec![Line::from(source)], true));
+        let cells = vec![cell];
+
+        let selection = TranscriptSelection {
+            anchor: Some(TranscriptSelectionPoint::new(0, 0)),
+            head: Some(TranscriptSelectionPoint::new(usize::MAX, u16::MAX)),
+        };
+
+        let out = selection_to_copy_text_for_cells(&cells, selection, 20)
+            .expect("expected copied text");
+
+        // Soft-wrap continuations between CJK glyphs use joiner=Some("") so no
+        // spaces or newlines are inserted at wrap boundaries — the original
+        // source text is reproduced byte-for-byte.
+        assert_eq!(out, source);
+    }
+
+    #[test]
+    fn copy_selection_returns_valid_utf8_for_cjk() {
+        let lines = vec![Line::from("• 我建议下一步")];
+        let joiner_before = vec![None];
+        let start = TranscriptSelectionPoint {
+            line_index: 0,
+            column: 0,
+        };
+        let end = TranscriptSelectionPoint {
+            line_index: 0,
+            column: u16::MAX,
+        };
+
+        let out = selection_to_copy_text(&lines, &joiner_before, start, end, 0, 1, 40)
+            .expect("expected text");
+
+        assert_eq!(out, "我建议下一步");
+        // Explicitly assert the expected UTF-8 byte pattern so any future
+        // refactor that introduces double-encoding (e.g. treating UTF-8 bytes
+        // as Latin-1) is caught immediately.
+        assert_eq!(
+            out.as_bytes(),
+            &[
+                0xE6, 0x88, 0x91, // 我
+                0xE5, 0xBB, 0xBA, // 建
+                0xE8, 0xAE, 0xAE, // 议
+                0xE4, 0xB8, 0x8B, // 下
+                0xE4, 0xB8, 0x80, // 一
+                0xE6, 0xAD, 0xA5, // 步
+            ]
+        );
+    }
+
+    #[test]
     fn copy_selection_preserves_wide_glyphs() {
         let lines = vec![Line::from("• コX")];
         let joiner_before = vec![None];
