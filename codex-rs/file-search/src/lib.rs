@@ -12,6 +12,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::num::NonZero;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
@@ -142,7 +143,25 @@ pub fn run(
     compute_indices: bool,
     respect_gitignore: bool,
 ) -> anyhow::Result<FileSearchResults> {
-    let pattern = create_pattern(pattern_text);
+    let (dir_prefix, name_query) = split_path_prefix(pattern_text);
+
+    let walk_root: PathBuf = match dir_prefix {
+        Some(prefix) => search_directory.join(prefix),
+        None => search_directory.to_path_buf(),
+    };
+
+    // If the user typed a prefix that doesn't resolve to a directory, return no
+    // matches rather than falling through to a misleading global fuzzy search.
+    if dir_prefix.is_some() && !walk_root.is_dir() {
+        return Ok(FileSearchResults {
+            matches: Vec::new(),
+            total_match_count: 0,
+        });
+    }
+
+    let pattern_is_empty = name_query.is_empty();
+    let pattern = create_pattern(name_query);
+
     // Create one BestMatchesList per worker thread so that each worker can
     // operate independently. The results across threads will be merged when
     // the traversal is complete.
@@ -156,13 +175,16 @@ pub fn run(
                 limit.get(),
                 pattern.clone(),
                 Matcher::new(nucleo_matcher::Config::DEFAULT),
+                pattern_is_empty,
             ))
         })
         .collect();
 
     // Use the same tree-walker library that ripgrep uses. We use it directly so
-    // that we can leverage the parallelism it provides.
-    let mut walk_builder = WalkBuilder::new(search_directory);
+    // that we can leverage the parallelism it provides. Walk from walk_root
+    // (which may be a scoped subdirectory) but strip search_directory when
+    // building relative paths so results include the dir prefix.
+    let mut walk_builder = WalkBuilder::new(&walk_root);
     walk_builder
         .threads(num_walk_builder_threads)
         // Allow hidden entries.
@@ -181,6 +203,8 @@ pub fn run(
     }
 
     if !exclude.is_empty() {
+        // Keep override patterns relative to the original search root so they
+        // continue to work regardless of the dir_prefix.
         let mut override_builder = OverrideBuilder::new(search_directory);
         for exclude in exclude {
             // The `!` prefix is used to indicate an exclude pattern.
@@ -208,6 +232,8 @@ pub fn run(
         let cancel = cancel_flag.clone();
 
         Box::new(move |entry| {
+            // Strip search_directory (not walk_root) so the emitted path
+            // includes the dir prefix (e.g. "docs/foo.md", not "foo.md").
             if let Some(path) = get_file_path(&entry, search_directory) {
                 best_list.insert(path);
             }
@@ -247,9 +273,37 @@ pub fn run(
         });
     }
 
-    // Merge results across best_matchers_per_worker.
-    let mut global_heap: BinaryHeap<Reverse<(u32, String)>> = BinaryHeap::new();
     let mut total_match_count = 0;
+
+    // When the name fragment is empty (e.g. "@docs/"), list all files under
+    // the scoped directory sorted lexicographically.
+    if pattern_is_empty {
+        let mut all_paths: Vec<String> = Vec::new();
+        for best_list_cell in best_matchers_per_worker.iter() {
+            let best_list = unsafe { &*best_list_cell.get() };
+            total_match_count += best_list.num_matches;
+            for &Reverse((_, ref line)) in best_list.binary_heap.iter() {
+                all_paths.push(line.clone());
+            }
+        }
+        all_paths.sort_unstable();
+        all_paths.truncate(limit.get());
+        let matches: Vec<FileMatch> = all_paths
+            .into_iter()
+            .map(|path| FileMatch {
+                score: 0,
+                path,
+                indices: None,
+            })
+            .collect();
+        return Ok(FileSearchResults {
+            matches,
+            total_match_count,
+        });
+    }
+
+    // Non-empty name fragment: merge results across workers using scores.
+    let mut global_heap: BinaryHeap<Reverse<(u32, String)>> = BinaryHeap::new();
     for best_list_cell in best_matchers_per_worker.iter() {
         let best_list = unsafe { &*best_list_cell.get() };
         total_match_count += best_list.num_matches;
@@ -278,7 +332,10 @@ pub fn run(
     let matches: Vec<FileMatch> = raw_matches
         .into_iter()
         .map(|(score, path)| {
-            let indices = if compute_indices {
+            // Only compute indices for a non-empty name fragment. The pattern
+            // was built from name_query (e.g. "intro" for "docs/intro"), so
+            // indices correctly highlight just the name portion.
+            let indices = if compute_indices && !name_query.is_empty() {
                 let mut buf = Vec::<char>::new();
                 let haystack: Utf32Str<'_> = Utf32Str::new(&path, &mut buf);
                 let mut idx_vec: Vec<u32> = Vec::new();
@@ -339,13 +396,17 @@ struct BestMatchesList {
     pattern: Pattern,
     matcher: Matcher,
     binary_heap: BinaryHeap<Reverse<(u32, String)>>,
-
-    /// Internal buffer for converting strings to UTF-32.
     utf32buf: Vec<char>,
+    pattern_is_empty: bool,
 }
 
 impl BestMatchesList {
-    fn new(max_count: usize, pattern: Pattern, matcher: Matcher) -> Self {
+    fn new(
+        max_count: usize,
+        pattern: Pattern,
+        matcher: Matcher,
+        pattern_is_empty: bool,
+    ) -> Self {
         Self {
             max_count,
             num_matches: 0,
@@ -353,10 +414,18 @@ impl BestMatchesList {
             matcher,
             binary_heap: BinaryHeap::new(),
             utf32buf: Vec::<char>::new(),
+            pattern_is_empty,
         }
     }
 
     fn insert(&mut self, line: &str) {
+        if self.pattern_is_empty {
+            // List-files mode: collect all paths; merge step will sort and truncate.
+            self.num_matches += 1;
+            self.binary_heap.push(Reverse((0, line.to_string())));
+            return;
+        }
+
         let haystack: Utf32Str<'_> = Utf32Str::new(line, &mut self.utf32buf);
         if let Some(score) = self.pattern.score(haystack, &mut self.matcher) {
             // In the tests below, we verify that score() returns None for a
@@ -408,10 +477,32 @@ fn create_pattern(pattern: &str) -> Pattern {
     )
 }
 
+/// If `query` contains a path separator, split it at the LAST `/` and return
+/// `(Some(dir_prefix_including_trailing_slash), name_fragment)`. Returns
+/// `(None, query)` otherwise. Absolute paths and `..` traversal are rejected —
+/// the caller falls back to the legacy global-fuzzy behavior in those cases.
+fn split_path_prefix(query: &str) -> (Option<&str>, &str) {
+    let Some(last_slash) = query.rfind('/') else {
+        return (None, query);
+    };
+    let (dir, name) = query.split_at(last_slash + 1); // dir includes trailing '/'
+    // Reject absolute paths.
+    if dir.starts_with('/') {
+        return (None, query);
+    }
+    // Reject directory traversal.
+    if dir.split('/').any(|seg| seg == "..") {
+        return (None, query);
+    }
+    (Some(dir), name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn verify_score_is_none_for_non_match() {
@@ -452,5 +543,157 @@ mod tests {
     #[test]
     fn file_name_from_path_falls_back_to_full_path() {
         assert_eq!(file_name_from_path(""), "");
+    }
+
+    #[test]
+    fn split_path_prefix_no_slash() {
+        let (dir, name) = split_path_prefix("core");
+        assert_eq!(dir, None);
+        assert_eq!(name, "core");
+    }
+
+    #[test]
+    fn split_path_prefix_simple() {
+        let (dir, name) = split_path_prefix("docs/intro");
+        assert_eq!(dir, Some("docs/"));
+        assert_eq!(name, "intro");
+    }
+
+    #[test]
+    fn split_path_prefix_trailing_slash() {
+        let (dir, name) = split_path_prefix("docs/");
+        assert_eq!(dir, Some("docs/"));
+        assert_eq!(name, "");
+    }
+
+    #[test]
+    fn split_path_prefix_nested() {
+        let (dir, name) = split_path_prefix("docs/sub/foo.md");
+        assert_eq!(dir, Some("docs/sub/"));
+        assert_eq!(name, "foo.md");
+    }
+
+    #[test]
+    fn absolute_prefix_falls_back_to_fuzzy() {
+        let (dir, name) = split_path_prefix("/etc/passwd");
+        assert_eq!(dir, None);
+        assert_eq!(name, "/etc/passwd");
+    }
+
+    #[test]
+    fn parent_dir_traversal_falls_back_to_fuzzy() {
+        let (dir, name) = split_path_prefix("../secret/foo");
+        assert_eq!(dir, None);
+        assert_eq!(name, "../secret/foo");
+    }
+
+    fn make_cancel() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
+    }
+
+    #[test]
+    fn path_prefix_scopes_walker_to_subdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("docs/intro.md"), "x").unwrap();
+        std::fs::write(root.join("docs/guide.md"), "x").unwrap();
+        std::fs::write(root.join("src/intro.rs"), "x").unwrap(); // would match fuzzily without prefix
+
+        let res = run(
+            "docs/intro",
+            NonZero::new(10).unwrap(),
+            root,
+            Vec::new(),
+            NonZero::new(2).unwrap(),
+            make_cancel(),
+            false,
+            false,
+        )
+        .unwrap();
+
+        let paths: Vec<_> = res.matches.iter().map(|m| m.path.as_str()).collect();
+        assert!(
+            paths.contains(&"docs/intro.md"),
+            "expected docs/intro.md in {paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|p| p.starts_with("src/")),
+            "results leaked outside docs/: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn empty_name_after_slash_lists_directory_contents_sorted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/b.md"), "x").unwrap();
+        std::fs::write(root.join("docs/a.md"), "x").unwrap();
+        std::fs::write(root.join("README.md"), "x").unwrap();
+
+        let res = run(
+            "docs/",
+            NonZero::new(10).unwrap(),
+            root,
+            Vec::new(),
+            NonZero::new(2).unwrap(),
+            make_cancel(),
+            false,
+            false,
+        )
+        .unwrap();
+
+        let paths: Vec<_> = res.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, vec!["docs/a.md", "docs/b.md"]);
+    }
+
+    #[test]
+    fn nonexistent_prefix_returns_no_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("foo.md"), "x").unwrap();
+
+        let res = run(
+            "nope/foo",
+            NonZero::new(10).unwrap(),
+            root,
+            Vec::new(),
+            NonZero::new(2).unwrap(),
+            make_cancel(),
+            false,
+            false,
+        )
+        .unwrap();
+
+        assert!(res.matches.is_empty());
+    }
+
+    #[test]
+    fn no_slash_still_does_global_fuzzy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/core.rs"), "x").unwrap();
+        std::fs::write(root.join("src/util.rs"), "x").unwrap();
+
+        let res = run(
+            "core",
+            NonZero::new(10).unwrap(),
+            root,
+            Vec::new(),
+            NonZero::new(2).unwrap(),
+            make_cancel(),
+            false,
+            false,
+        )
+        .unwrap();
+
+        let paths: Vec<_> = res.matches.iter().map(|m| m.path.as_str()).collect();
+        assert!(
+            paths.iter().any(|p| p.contains("core")),
+            "expected core match in {paths:?}"
+        );
     }
 }
