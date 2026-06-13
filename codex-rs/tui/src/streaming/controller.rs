@@ -21,6 +21,10 @@ impl StreamController {
         }
     }
 
+    pub(crate) fn set_wrap_width(&mut self, width: Option<usize>) {
+        self.state.set_wrap_width(width);
+    }
+
     /// Push a delta; if it contains a newline, commit completed lines and start animation.
     pub(crate) fn push(&mut self, delta: &str) -> bool {
         let state = &mut self.state;

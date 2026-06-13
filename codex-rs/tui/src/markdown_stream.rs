@@ -7,6 +7,10 @@ use crate::markdown;
 pub(crate) struct MarkdownStreamCollector {
     buffer: String,
     committed_line_count: usize,
+    /// Length, in bytes of `buffer`, of source that has already been emitted
+    /// to history in a previous (potentially differently-wrapped) batch. Used
+    /// to skip re-rendering of already-emitted content after width changes.
+    previously_emitted_source_bytes: usize,
     width: Option<usize>,
 }
 
@@ -15,6 +19,7 @@ impl MarkdownStreamCollector {
         Self {
             buffer: String::new(),
             committed_line_count: 0,
+            previously_emitted_source_bytes: 0,
             width,
         }
     }
@@ -22,6 +27,7 @@ impl MarkdownStreamCollector {
     pub fn clear(&mut self) {
         self.buffer.clear();
         self.committed_line_count = 0;
+        self.previously_emitted_source_bytes = 0;
     }
 
     pub fn push_delta(&mut self, delta: &str) {
@@ -29,17 +35,34 @@ impl MarkdownStreamCollector {
         self.buffer.push_str(delta);
     }
 
+    /// Update the wrap width used for future renders. Pending source past the
+    /// last committed newline will be re-rendered at the new width on the next
+    /// commit; previously emitted lines are not re-emitted because they are
+    /// stored in already-committed `AgentMessageCell`s (whose own
+    /// `display_lines` rewraps at the active terminal width).
+    pub fn set_width(&mut self, width: Option<usize>) {
+        if self.width == width {
+            return;
+        }
+        self.width = width;
+        self.committed_line_count = 0;
+        self.previously_emitted_source_bytes = self.buffer.len();
+    }
+
     /// Render the full buffer and return only the newly completed logical lines
     /// since the last commit. When the buffer does not end with a newline, the
     /// final rendered line is considered incomplete and is not emitted.
     pub fn commit_complete_lines(&mut self) -> Vec<Line<'static>> {
-        let source = self.buffer.clone();
-        let last_newline_idx = source.rfind('\n');
-        let source = if let Some(last_newline_idx) = last_newline_idx {
-            source[..=last_newline_idx].to_string()
-        } else {
+        let source_full = self.buffer.clone();
+        let start = self.previously_emitted_source_bytes;
+        let Some(last_newline_idx) = source_full[start..]
+            .rfind('\n')
+            .map(|i| i + start)
+        else {
             return Vec::new();
         };
+        let source = source_full[start..=last_newline_idx].to_string();
+
         let mut rendered: Vec<Line<'static>> = Vec::new();
         markdown::append_markdown(&source, self.width, &mut rendered);
         let mut complete_line_count = rendered.len();
@@ -68,7 +91,8 @@ impl MarkdownStreamCollector {
     /// non-test builds.
     pub fn finalize_and_drain(&mut self) -> Vec<Line<'static>> {
         let raw_buffer = self.buffer.clone();
-        let mut source: String = raw_buffer.clone();
+        let start = self.previously_emitted_source_bytes;
+        let mut source: String = raw_buffer[start..].to_string();
         if !source.ends_with('\n') {
             source.push('\n');
         }
@@ -666,5 +690,24 @@ mod tests {
             "more stuff\n",
         ])
         .await;
+    }
+
+    #[tokio::test]
+    async fn changing_width_mid_stream_uses_new_width_for_remaining_source() {
+        let mut c = MarkdownStreamCollector::new(Some(20));
+        c.push_delta("First short line.\n");
+        let out1 = c.commit_complete_lines();
+        assert_eq!(out1.len(), 1, "first line committed");
+
+        c.set_width(Some(200));
+        c.push_delta(
+            "A second much longer line that easily fits in two hundred columns without wrapping.\n",
+        );
+        let out2 = c.commit_complete_lines();
+        assert_eq!(
+            out2.len(),
+            1,
+            "second line should NOT be wrapped at the new wider width"
+        );
     }
 }

@@ -36,4 +36,7 @@ impl StreamState {
     pub(crate) fn enqueue(&mut self, lines: Vec<Line<'static>>) {
         self.queued_lines.extend(lines);
     }
+    pub(crate) fn set_wrap_width(&mut self, width: Option<usize>) {
+        self.collector.set_width(width);
+    }
 }

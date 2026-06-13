@@ -192,6 +192,11 @@ const RATE_LIMIT_WARNING_THRESHOLDS: [f64; 3] = [75.0, 90.0, 95.0];
 const NUDGE_MODEL_SLUG: &str = "gpt-5.1-codex-mini";
 const RATE_LIMIT_SWITCH_PROMPT_THRESHOLD: f64 = 90.0;
 
+/// Columns reserved for the bullet/indent prefix that
+/// `history_cell::AgentMessageCell::display_lines` prepends to each rendered
+/// line ("• " on the first line, "  " on subsequent lines).
+const AGENT_MESSAGE_PREFIX_COLS: usize = 2;
+
 #[derive(Default)]
 struct RateLimitWarningState {
     secondary_index: usize,
@@ -404,10 +409,12 @@ fn create_initial_user_message(text: String, image_paths: Vec<PathBuf>) -> Optio
 
 impl ChatWidget {
     fn flush_answer_stream_with_separator(&mut self) {
-        if let Some(mut controller) = self.stream_controller.take()
-            && let Some(cell) = controller.finalize()
-        {
-            self.add_boxed_history(cell);
+        let new_width = self.current_stream_wrap_width();
+        if let Some(mut controller) = self.stream_controller.take() {
+            controller.set_wrap_width(new_width);
+            if let Some(cell) = controller.finalize() {
+                self.add_boxed_history(cell);
+            }
         }
     }
 
@@ -1106,10 +1113,21 @@ impl ChatWidget {
         self.set_status(message, additional_details);
     }
 
+    /// Width budget passed to the markdown stream collector. We pre-wrap to
+    /// `width - AGENT_MESSAGE_PREFIX_COLS` so the lines fit inside
+    /// `AgentMessageCell::display_lines`, which prepends a 2-column prefix.
+    fn current_stream_wrap_width(&self) -> Option<usize> {
+        self.last_rendered_width
+            .get()
+            .map(|w| w.saturating_sub(AGENT_MESSAGE_PREFIX_COLS).max(1))
+    }
+
     /// Periodic tick to commit at most one queued line to history with a small delay,
     /// animating the output.
     pub(crate) fn on_commit_tick(&mut self) {
+        let new_width = self.current_stream_wrap_width();
         if let Some(controller) = self.stream_controller.as_mut() {
+            controller.set_wrap_width(new_width);
             let (cell, is_idle) = controller.on_commit_tick();
             if let Some(cell) = cell {
                 self.bottom_pane.hide_status_indicator();
@@ -1166,14 +1184,14 @@ impl ChatWidget {
                 self.add_to_history(history_cell::FinalMessageSeparator::new(elapsed_seconds));
                 self.needs_final_message_separator = false;
             }
-            self.stream_controller = Some(StreamController::new(
-                self.last_rendered_width.get().map(|w| w.saturating_sub(2)),
-            ));
+            self.stream_controller = Some(StreamController::new(self.current_stream_wrap_width()));
         }
-        if let Some(controller) = self.stream_controller.as_mut()
-            && controller.push(&delta)
-        {
-            self.app_event_tx.send(AppEvent::StartCommitAnimation);
+        let new_width = self.current_stream_wrap_width();
+        if let Some(controller) = self.stream_controller.as_mut() {
+            controller.set_wrap_width(new_width);
+            if controller.push(&delta) {
+                self.app_event_tx.send(AppEvent::StartCommitAnimation);
+            }
         }
         self.request_redraw();
     }
@@ -3558,11 +3576,15 @@ impl Drop for ChatWidget {
 
 impl Renderable for ChatWidget {
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        self.as_renderable().render(area, buf);
         self.last_rendered_width.set(Some(area.width as usize));
+        self.as_renderable().render(area, buf);
     }
 
     fn desired_height(&self, width: u16) -> u16 {
+        // Track the latest known width even before the first render so that a
+        // streaming reply that begins before the first frame still picks up the
+        // correct terminal width.
+        self.last_rendered_width.set(Some(width as usize));
         self.as_renderable().desired_height(width)
     }
 
