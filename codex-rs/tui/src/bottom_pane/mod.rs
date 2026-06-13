@@ -9,6 +9,7 @@ use crate::render::renderable::Renderable;
 use crate::render::renderable::RenderableItem;
 use crate::tui::FrameRequester;
 use bottom_pane_view::BottomPaneView;
+use codex_core::config::types::ComposerBackground;
 use codex_core::features::Features;
 use codex_core::skills::model::SkillMetadata;
 use codex_file_search::FileMatch;
@@ -97,6 +98,7 @@ pub(crate) struct BottomPaneParams {
     pub(crate) placeholder_text: String,
     pub(crate) disable_paste_burst: bool,
     pub(crate) animations_enabled: bool,
+    pub(crate) composer_background: ComposerBackground,
     pub(crate) skills: Option<Vec<SkillMetadata>>,
 }
 
@@ -110,6 +112,7 @@ impl BottomPane {
             placeholder_text,
             disable_paste_burst,
             animations_enabled,
+            composer_background,
             skills,
         } = params;
         let mut composer = ChatComposer::new(
@@ -118,6 +121,7 @@ impl BottomPane {
             enhanced_keys_supported,
             placeholder_text,
             disable_paste_burst,
+            composer_background,
         );
         composer.set_skill_mentions(skills);
 
@@ -636,6 +640,7 @@ mod tests {
             placeholder_text: "Ask Codex to do anything".to_string(),
             disable_paste_burst: false,
             animations_enabled: true,
+            composer_background: ComposerBackground::default(),
             skills: Some(Vec::new()),
         });
         pane.push_approval_request(exec_request(), &features);
@@ -659,6 +664,7 @@ mod tests {
             placeholder_text: "Ask Codex to do anything".to_string(),
             disable_paste_burst: false,
             animations_enabled: true,
+            composer_background: ComposerBackground::default(),
             skills: Some(Vec::new()),
         });
 
@@ -693,6 +699,7 @@ mod tests {
             placeholder_text: "Ask Codex to do anything".to_string(),
             disable_paste_burst: false,
             animations_enabled: true,
+            composer_background: ComposerBackground::default(),
             skills: Some(Vec::new()),
         });
 
@@ -760,6 +767,7 @@ mod tests {
             placeholder_text: "Ask Codex to do anything".to_string(),
             disable_paste_burst: false,
             animations_enabled: true,
+            composer_background: ComposerBackground::default(),
             skills: Some(Vec::new()),
         });
 
@@ -787,6 +795,7 @@ mod tests {
             placeholder_text: "Ask Codex to do anything".to_string(),
             disable_paste_burst: false,
             animations_enabled: true,
+            composer_background: ComposerBackground::default(),
             skills: Some(Vec::new()),
         });
 
@@ -818,6 +827,7 @@ mod tests {
             placeholder_text: "Ask Codex to do anything".to_string(),
             disable_paste_burst: false,
             animations_enabled: true,
+            composer_background: ComposerBackground::default(),
             skills: Some(Vec::new()),
         });
 
@@ -846,6 +856,7 @@ mod tests {
             placeholder_text: "Ask Codex to do anything".to_string(),
             disable_paste_burst: false,
             animations_enabled: true,
+            composer_background: ComposerBackground::default(),
             skills: Some(Vec::new()),
         });
 

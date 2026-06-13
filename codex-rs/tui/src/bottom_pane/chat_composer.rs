@@ -44,6 +44,7 @@ use crate::slash_command::SlashCommand;
 use crate::slash_command::built_in_slash_commands;
 use crate::style::user_message_style;
 use codex_common::fuzzy_match::fuzzy_match;
+use codex_core::config::types::ComposerBackground;
 use codex_protocol::custom_prompts::CustomPrompt;
 use codex_protocol::custom_prompts::PROMPTS_CMD_PREFIX;
 
@@ -120,6 +121,7 @@ pub(crate) struct ChatComposer {
     context_window_used_tokens: Option<i64>,
     skills: Option<Vec<SkillMetadata>>,
     dismissed_skill_popup_token: Option<String>,
+    composer_background: ComposerBackground,
 }
 
 /// Popup state – at most one can be visible at any time.
@@ -139,6 +141,7 @@ impl ChatComposer {
         enhanced_keys_supported: bool,
         placeholder_text: String,
         disable_paste_burst: bool,
+        composer_background: ComposerBackground,
     ) -> Self {
         let use_shift_enter_hint = enhanced_keys_supported;
 
@@ -168,6 +171,7 @@ impl ChatComposer {
             context_window_used_tokens: None,
             skills: None,
             dismissed_skill_popup_token: None,
+            composer_background,
         };
         // Apply configuration via the setter to keep side-effects centralized.
         this.set_disable_paste_burst(disable_paste_burst);
@@ -1954,8 +1958,10 @@ impl Renderable for ChatComposer {
                 }
             }
         }
-        let style = user_message_style();
-        Block::default().style(style).render_ref(composer_rect, buf);
+        if matches!(self.composer_background, ComposerBackground::Blend) {
+            let style = user_message_style();
+            Block::default().style(style).render_ref(composer_rect, buf);
+        }
         if !textarea_rect.is_empty() {
             buf.set_span(
                 textarea_rect.x - LIVE_PREFIX_COLS,
@@ -2051,6 +2057,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let area = Rect::new(0, 0, 40, 6);
@@ -2111,6 +2118,7 @@ mod tests {
             enhanced_keys_supported,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
         setup(&mut composer);
         let footer_props = composer.footer_props();
@@ -2190,6 +2198,7 @@ mod tests {
             true,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         type_chars_humanlike(&mut composer, &['d']);
@@ -2215,6 +2224,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_text_content("draft text".to_string());
@@ -2241,6 +2251,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let (result, needs_redraw) =
@@ -2282,6 +2293,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         for ch in ['h', 'i', '?', 't', 'h', 'e', 'r', 'e'] {
@@ -2311,6 +2323,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let _ = composer.handle_key_event(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
@@ -2485,6 +2498,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let _ = composer.handle_key_event(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
@@ -2514,6 +2528,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let needs_redraw = composer.handle_paste("hello".to_string());
@@ -2543,6 +2558,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Ensure composer is empty and press Enter.
@@ -2570,6 +2586,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let large = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 10);
@@ -2605,6 +2622,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.handle_paste(large);
@@ -2646,6 +2664,7 @@ mod tests {
                 false,
                 "Ask Codex to do anything".to_string(),
                 false,
+                ComposerBackground::default(),
             );
 
             if let Some(text) = input {
@@ -2689,6 +2708,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Type "/mo" humanlike so paste-burst doesn’t interfere.
@@ -2717,6 +2737,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
         type_chars_humanlike(&mut composer, &['/', 'm', 'o']);
 
@@ -2748,6 +2769,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Type "/res" humanlike so paste-burst doesn’t interfere.
@@ -2773,6 +2795,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
         type_chars_humanlike(&mut composer, &['/', 'r', 'e', 's']);
 
@@ -2816,6 +2839,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Type the slash command.
@@ -2869,6 +2893,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         type_chars_humanlike(&mut composer, &['/', 'c']);
@@ -2890,6 +2915,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Type a prefix and complete with Tab, which inserts a trailing space
@@ -2926,6 +2952,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         type_chars_humanlike(&mut composer, &['/', 'm', 'e', 'n', 't', 'i', 'o', 'n']);
@@ -2961,6 +2988,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Define test cases: (paste content, is_large)
@@ -3040,6 +3068,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Define test cases: (content, is_large)
@@ -3112,6 +3141,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let paste = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 4);
@@ -3149,6 +3179,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let paste = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 4);
@@ -3189,6 +3220,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Define test cases: (cursor_position_from_end, expected_pending_count)
@@ -3237,6 +3269,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
         let path = PathBuf::from("/tmp/image1.png");
         composer.attach_image(path.clone(), 32, 16, "PNG");
@@ -3261,6 +3294,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
         let path = PathBuf::from("/tmp/image2.png");
         composer.attach_image(path.clone(), 10, 5, "PNG");
@@ -3286,6 +3320,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
         let path = PathBuf::from("/tmp/image_dup.png");
         composer.attach_image(path.clone(), 10, 5, "PNG");
@@ -3315,6 +3350,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
         let path = PathBuf::from("/tmp/image3.png");
         composer.attach_image(path.clone(), 20, 10, "PNG");
@@ -3356,6 +3392,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Insert an image placeholder at the start
@@ -3387,6 +3424,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let path1 = PathBuf::from("/tmp/image_dup1.png");
@@ -3444,6 +3482,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let needs_redraw = composer.handle_paste(tmp_path.to_string_lossy().to_string());
@@ -3471,6 +3510,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Inject prompts as if received via event.
@@ -3507,6 +3547,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3541,6 +3582,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3579,6 +3621,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Create a custom prompt with positional args (no named args like $USER)
@@ -3643,6 +3686,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer
@@ -3679,6 +3723,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.textarea.set_text(" /this-looks-like-a-command");
@@ -3709,6 +3754,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3759,6 +3805,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3812,6 +3859,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3849,6 +3897,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3880,6 +3929,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3916,6 +3966,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3953,6 +4004,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         composer.set_custom_prompts(vec![CustomPrompt {
@@ -3991,6 +4043,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let count = 32;
@@ -4035,6 +4088,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let count = LARGE_PASTE_CHAR_THRESHOLD + 1; // > threshold to trigger placeholder
@@ -4067,6 +4121,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let count = LARGE_PASTE_CHAR_THRESHOLD; // 1000 in current config
@@ -4092,6 +4147,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Simulate history-like content: "/ test"
@@ -4122,6 +4178,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         // Case 1: bare "/"
@@ -4165,6 +4222,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let placeholder = "[image 10x10]".to_string();
@@ -4199,6 +4257,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let placeholder = "[image 10x10]".to_string();
@@ -4224,6 +4283,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let placeholder = "[Pasted Content 5 chars]".to_string();
@@ -4249,6 +4309,7 @@ mod tests {
             false,
             "Ask Codex to do anything".to_string(),
             false,
+            ComposerBackground::default(),
         );
 
         let placeholder = "[image 10x10]".to_string();

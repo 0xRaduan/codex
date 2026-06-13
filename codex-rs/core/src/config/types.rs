@@ -505,6 +505,30 @@ pub struct Tui {
     /// wheel and trackpad input.
     #[serde(default)]
     pub scroll_invert: bool,
+
+    /// Controls the background of the prompt input box (composer).
+    ///
+    /// - `transparent` (default): the input area uses the terminal's own background, so it
+    ///   blends in with dark/black themes instead of showing a gray filled block.
+    /// - `blend`: paint the legacy theme-blended fill behind the input area.
+    #[serde(default)]
+    pub composer_background: ComposerBackground,
+}
+
+/// Background style for the TUI composer (prompt input box).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerBackground {
+    /// No fill – the composer area shows through to the terminal background.
+    Transparent,
+    /// Paint a theme-blended fill behind the composer (legacy behavior).
+    Blend,
+}
+
+impl Default for ComposerBackground {
+    fn default() -> Self {
+        Self::Transparent
+    }
 }
 
 const fn default_true() -> bool {
