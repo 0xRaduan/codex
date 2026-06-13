@@ -1245,6 +1245,10 @@ impl ChatComposer {
                 // If there is neither text nor attachments, suppress submission entirely.
                 let has_attachments = !self.attached_images.is_empty();
                 text = text.trim().to_string();
+                // Treat bare "exit" or "quit" as /exit, matching shell convention.
+                if matches!(text.as_str(), "exit" | "quit") {
+                    return (InputResult::Command(SlashCommand::Exit), true);
+                }
                 if let Some((name, _rest)) = parse_slash_name(&text) {
                     let treat_as_plain_text = input_starts_with_space || name.contains('/');
                     if !treat_as_plain_text {
