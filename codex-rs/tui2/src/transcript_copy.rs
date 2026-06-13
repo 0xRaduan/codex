@@ -777,6 +777,123 @@ mod tests {
     }
 
     #[test]
+    fn copy_selection_preserves_wrapped_long_cjk_message() {
+        use crate::history_cell::AgentMessageCell;
+
+        // A long Chinese assistant message that forces wrapping at small widths.
+        let cjk =
+            "我建议下一步使用更稳健的方案来处理多字节字符并确保复制结果与显示结果完全一致".to_string();
+        let cells: Vec<std::sync::Arc<dyn HistoryCell>> = vec![std::sync::Arc::new(
+            AgentMessageCell::new(vec![Line::from(cjk.clone())], true),
+        )];
+
+        let selection = TranscriptSelection {
+            anchor: Some(TranscriptSelectionPoint::new(0, 0)),
+            head: Some(TranscriptSelectionPoint::new(usize::MAX, u16::MAX)),
+        };
+
+        let out = selection_to_copy_text_for_cells(&cells, selection, 24).expect("expected text");
+        assert!(
+            out.contains(&cjk),
+            "expected copied text to contain the original CJK message, got: {out:?}"
+        );
+    }
+
+    #[test]
+    fn copy_selection_preserves_long_cjk_via_streamed_continuation_cells() {
+        use crate::history_cell::AgentMessageCell;
+
+        // Simulate streaming where the assistant message arrives across several
+        // `AgentMessageCell` chunks (only the first is `is_first_line=true`).
+        // This is the path that drives long CJK responses in practice.
+        let chunks = [
+            "我建议下一步使用",
+            "更稳健的方案来处理",
+            "多字节字符,并且确保",
+            "复制结果与显示结果完全一致。",
+        ];
+        let mut cells: Vec<std::sync::Arc<dyn HistoryCell>> = Vec::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            cells.push(std::sync::Arc::new(AgentMessageCell::new(
+                vec![Line::from(chunk.to_string())],
+                i == 0,
+            )));
+        }
+
+        let selection = TranscriptSelection {
+            anchor: Some(TranscriptSelectionPoint::new(0, 0)),
+            head: Some(TranscriptSelectionPoint::new(usize::MAX, u16::MAX)),
+        };
+
+        for width in [12, 20, 40, 80] {
+            let out = selection_to_copy_text_for_cells(&cells, selection, width)
+                .unwrap_or_else(|| panic!("expected text at width={width}"));
+            for chunk in chunks {
+                assert!(
+                    out.contains(chunk),
+                    "expected chunk {chunk:?} to roundtrip at width={width}: got {out:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn copy_selection_preserves_long_cjk_at_very_narrow_width() {
+        use crate::history_cell::AgentMessageCell;
+
+        let cjk = "我建议下一步使用更稳健的方案来处理多字节字符".to_string();
+        let cells: Vec<std::sync::Arc<dyn HistoryCell>> = vec![std::sync::Arc::new(
+            AgentMessageCell::new(vec![Line::from(cjk.clone())], true),
+        )];
+
+        let selection = TranscriptSelection {
+            anchor: Some(TranscriptSelectionPoint::new(0, 0)),
+            head: Some(TranscriptSelectionPoint::new(usize::MAX, u16::MAX)),
+        };
+
+        // Stress wrap with a tiny terminal width so each wrapped line has only
+        // one or two CJK chars; this exercises soft-wrap joining across many
+        // boundaries.
+        for width in [6, 8, 10, 12, 14, 16, 24, 80] {
+            let out = selection_to_copy_text_for_cells(&cells, selection, width)
+                .unwrap_or_else(|| panic!("expected text at width={width}"));
+            assert!(
+                out.contains(&cjk),
+                "expected CJK to roundtrip at width={width}: got {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_selection_preserves_long_wrapped_cjk_via_markdown() {
+        use crate::history_cell::AgentMessageCell;
+        use crate::markdown::append_markdown;
+
+        // Render a long Chinese assistant response through the markdown pipeline
+        // (matches how a real assistant message is constructed before being put
+        // into an AgentMessageCell).
+        let raw = "我建议下一步使用更稳健的方案来处理多字节字符并确保复制结果与显示结果完全一致。\
+                   接下来我们会逐步验证宽字符的列宽与字节边界，避免在剪贴板序列化路径上把多字节字符\
+                   按单字节切片，从而保留中文文本的原始 UTF-8 编码。";
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        append_markdown(raw, None, &mut lines);
+        let cells: Vec<std::sync::Arc<dyn HistoryCell>> =
+            vec![std::sync::Arc::new(AgentMessageCell::new(lines, true))];
+
+        let selection = TranscriptSelection {
+            anchor: Some(TranscriptSelectionPoint::new(0, 0)),
+            head: Some(TranscriptSelectionPoint::new(usize::MAX, u16::MAX)),
+        };
+
+        let out = selection_to_copy_text_for_cells(&cells, selection, 32).expect("expected text");
+        let phrase = "我建议下一步";
+        assert!(
+            out.contains(phrase),
+            "expected copied text to contain the leading CJK phrase {phrase:?}; got: {out:?}"
+        );
+    }
+
+    #[test]
     fn copy_selection_code_block_end_col_before_viewport_edge_copies_partial_line() {
         let style = Style::new().fg(Color::Cyan);
         let lines = vec![Line::from("•     0123456789ABCDEFGHIJ").style(style)];
