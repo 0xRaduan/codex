@@ -164,18 +164,63 @@ impl FileSearchManager {
     ) {
         let compute_indices = true;
         std::thread::spawn(move || {
-            let matches = file_search::run(
-                &query,
-                MAX_FILE_SEARCH_RESULTS,
-                &search_dir,
-                Vec::new(),
-                NUM_FILE_SEARCH_THREADS,
-                cancellation_token.clone(),
-                compute_indices,
-                true,
-            )
-            .map(|res| res.matches)
-            .unwrap_or_default();
+            // Split the query at the last '/' so that a prefix like "docs/"
+            // scopes the search to that subdirectory while the part after the
+            // slash is used as the fuzzy pattern.
+            //
+            // Examples:
+            //   "docs/"    → dir_prefix="docs", pattern=""  → list docs/
+            //   "docs/foo" → dir_prefix="docs", pattern="foo" → fuzzy "foo" in docs/
+            //   "foo"      → dir_prefix="",     pattern="foo" → fuzzy "foo" everywhere
+            let (dir_prefix, pattern) = match query.rfind('/') {
+                Some(pos) => (&query[..pos], &query[pos + 1..]),
+                None => ("", query.as_str()),
+            };
+
+            let scoped_dir = if dir_prefix.is_empty() {
+                search_dir.clone()
+            } else {
+                search_dir.join(dir_prefix)
+            };
+
+            let matches = if !dir_prefix.is_empty() && !scoped_dir.is_dir() {
+                // The typed path prefix doesn't exist as a directory.
+                Vec::new()
+            } else {
+                let raw = file_search::run(
+                    pattern,
+                    MAX_FILE_SEARCH_RESULTS,
+                    &scoped_dir,
+                    Vec::new(),
+                    NUM_FILE_SEARCH_THREADS,
+                    cancellation_token.clone(),
+                    compute_indices,
+                    true,
+                )
+                .map(|res| res.matches)
+                .unwrap_or_default();
+
+                if dir_prefix.is_empty() {
+                    raw
+                } else {
+                    // Re-prefix every path with "dir_prefix/" so the full
+                    // relative path is displayed and inserted on selection.
+                    // Shift match indices by the length of the added prefix.
+                    let prefix_with_slash = format!("{dir_prefix}/");
+                    let prefix_char_len = prefix_with_slash.chars().count() as u32;
+                    raw.into_iter()
+                        .map(|mut m| {
+                            m.path = format!("{prefix_with_slash}{}", m.path);
+                            if let Some(ref mut indices) = m.indices {
+                                for idx in indices.iter_mut() {
+                                    *idx += prefix_char_len;
+                                }
+                            }
+                            m
+                        })
+                        .collect()
+                }
+            };
 
             let is_cancelled = cancellation_token.load(Ordering::Relaxed);
             if !is_cancelled {

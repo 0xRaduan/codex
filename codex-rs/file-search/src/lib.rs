@@ -142,6 +142,18 @@ pub fn run(
     compute_indices: bool,
     respect_gitignore: bool,
 ) -> anyhow::Result<FileSearchResults> {
+    // An empty pattern produces no nucleo atoms and would match nothing.
+    // Instead, list all files in the directory sorted by path.
+    if pattern_text.is_empty() {
+        return run_list_all(
+            limit,
+            search_directory,
+            exclude,
+            cancel_flag,
+            respect_gitignore,
+        );
+    }
+
     let pattern = create_pattern(pattern_text);
     // Create one BestMatchesList per worker thread so that each worker can
     // operate independently. The results across threads will be merged when
@@ -301,6 +313,70 @@ pub fn run(
         })
         .collect();
 
+    Ok(FileSearchResults {
+        matches,
+        total_match_count,
+    })
+}
+
+/// List all files under `search_directory` without fuzzy scoring.
+/// Used when `pattern_text` is empty so the caller sees directory contents.
+fn run_list_all(
+    limit: NonZero<usize>,
+    search_directory: &Path,
+    exclude: Vec<String>,
+    cancel_flag: Arc<AtomicBool>,
+    respect_gitignore: bool,
+) -> anyhow::Result<FileSearchResults> {
+    let mut walk_builder = WalkBuilder::new(search_directory);
+    walk_builder
+        .hidden(false)
+        .follow_links(true)
+        .require_git(false);
+    if !respect_gitignore {
+        walk_builder
+            .git_ignore(false)
+            .git_global(false)
+            .git_exclude(false)
+            .ignore(false)
+            .parents(false);
+    }
+    if !exclude.is_empty() {
+        let mut override_builder = OverrideBuilder::new(search_directory);
+        for exc in exclude {
+            override_builder.add(&format!("!{exc}"))?;
+        }
+        walk_builder.overrides(override_builder.build()?);
+    }
+
+    let mut matches: Vec<FileMatch> = Vec::new();
+    for entry in walk_builder.build() {
+        if cancel_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        if matches.len() >= limit.get() {
+            break;
+        }
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        if !entry.file_type().is_some_and(|ft| !ft.is_dir()) {
+            continue;
+        }
+        if let Ok(rel) = entry.path().strip_prefix(search_directory) {
+            if let Some(s) = rel.to_str() {
+                matches.push(FileMatch {
+                    score: 0,
+                    path: s.to_string(),
+                    indices: None,
+                });
+            }
+        }
+    }
+
+    matches.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let total_match_count = matches.len();
     Ok(FileSearchResults {
         matches,
         total_match_count,
