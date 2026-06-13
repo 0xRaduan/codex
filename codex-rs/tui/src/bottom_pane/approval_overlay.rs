@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
@@ -58,6 +60,11 @@ pub(crate) enum ApprovalRequest {
     },
 }
 
+/// How long after a fresh approval modal is shown to drop incoming key/paste
+/// events. This prevents in-flight keystrokes from the composer being treated
+/// as an answer to a prompt that just popped up.
+const INPUT_GRACE_PERIOD: Duration = Duration::from_millis(500);
+
 /// Modal overlay asking the user to approve or deny one or more requests.
 pub(crate) struct ApprovalOverlay {
     current_request: Option<ApprovalRequest>,
@@ -69,6 +76,9 @@ pub(crate) struct ApprovalOverlay {
     current_complete: bool,
     done: bool,
     features: Features,
+    /// Time the currently displayed request became active. Used to debounce
+    /// input that was already in flight when the modal appeared.
+    current_shown_at: Instant,
 }
 
 impl ApprovalOverlay {
@@ -83,6 +93,7 @@ impl ApprovalOverlay {
             current_complete: false,
             done: false,
             features,
+            current_shown_at: Instant::now(),
         };
         view.set_current(request);
         view
@@ -100,6 +111,7 @@ impl ApprovalOverlay {
         let (options, params) = Self::build_options(variant, header, &self.features);
         self.options = options;
         self.list = ListSelectionView::new(params, self.app_event_tx.clone());
+        self.current_shown_at = Instant::now();
     }
 
     fn build_options(
@@ -313,6 +325,10 @@ impl BottomPaneView for ApprovalOverlay {
     ) -> Option<ApprovalRequest> {
         self.enqueue_request(request);
         None
+    }
+
+    fn is_input_grace_active(&self) -> bool {
+        self.current_shown_at.elapsed() < INPUT_GRACE_PERIOD
     }
 }
 

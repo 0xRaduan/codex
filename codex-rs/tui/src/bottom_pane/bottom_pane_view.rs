@@ -34,4 +34,12 @@ pub(crate) trait BottomPaneView: Renderable {
     ) -> Option<ApprovalRequest> {
         Some(request)
     }
+
+    /// While `true`, the bottom pane drops key and paste events instead of
+    /// forwarding them to this view. Views that appear unexpectedly (e.g. an
+    /// approval modal that pops up mid-typing) use this to avoid stealing
+    /// in-flight keystrokes that the user intended for the composer.
+    fn is_input_grace_active(&self) -> bool {
+        false
+    }
 }

@@ -175,6 +175,13 @@ impl BottomPane {
     pub fn handle_key_event(&mut self, key_event: KeyEvent) -> InputResult {
         // If a modal/view is active, handle it here; otherwise forward to composer.
         if let Some(view) = self.view_stack.last_mut() {
+            // A view that just appeared (e.g. an approval modal that popped up
+            // while the user was still typing) drops in-flight keystrokes
+            // rather than treating them as an answer to the prompt.
+            if view.is_input_grace_active() {
+                self.request_redraw();
+                return InputResult::None;
+            }
             if key_event.code == KeyCode::Esc
                 && matches!(view.on_ctrl_c(), CancellationEvent::Handled)
                 && view.is_complete()
@@ -238,6 +245,12 @@ impl BottomPane {
 
     pub fn handle_paste(&mut self, pasted: String) {
         if let Some(view) = self.view_stack.last_mut() {
+            // Same grace window as keypresses: a freshly-shown overlay should
+            // not absorb a paste the user kicked off before it appeared.
+            if view.is_input_grace_active() {
+                self.request_redraw();
+                return;
+            }
             let needs_redraw = view.handle_paste(pasted);
             if view.is_complete() {
                 self.on_active_view_complete();
@@ -647,6 +660,45 @@ mod tests {
     // live ring removed; related tests deleted.
 
     #[test]
+    fn fresh_approval_modal_does_not_steal_in_flight_keystrokes() {
+        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let features = Features::with_defaults();
+        let mut pane = BottomPane::new(BottomPaneParams {
+            app_event_tx: tx,
+            frame_requester: FrameRequester::test_dummy(),
+            has_input_focus: true,
+            enhanced_keys_supported: false,
+            placeholder_text: "Ask Codex to do anything".to_string(),
+            disable_paste_burst: false,
+            animations_enabled: true,
+            skills: Some(Vec::new()),
+        });
+
+        // Simulate an approval modal popping up while the user is mid-typing.
+        pane.push_approval_request(exec_request(), &features);
+
+        // The next keystroke arrives during the input grace period and must
+        // not answer the prompt.
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEvent;
+        use crossterm::event::KeyModifiers;
+        pane.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(
+            !pane.view_stack.is_empty(),
+            "modal should still be active after dropped in-flight keystroke"
+        );
+
+        // After the grace window expires, the user can answer normally.
+        std::thread::sleep(Duration::from_millis(600));
+        pane.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(
+            pane.view_stack.is_empty(),
+            "modal should resolve after a deliberate keypress past the grace window"
+        );
+    }
+
+    #[test]
     fn overlay_not_shown_above_approval_modal() {
         let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx_raw);
@@ -701,6 +753,11 @@ mod tests {
 
         // Push an approval modal (e.g., command approval) which should hide the status view.
         pane.push_approval_request(exec_request(), &features);
+
+        // The modal drops in-flight keystrokes for a short grace window so a
+        // newly-appearing prompt can't steal keys from the composer. Wait it
+        // out before simulating the deliberate keypress.
+        std::thread::sleep(Duration::from_millis(600));
 
         // Simulate pressing 'n' (No) on the modal.
         use crossterm::event::KeyCode;
