@@ -505,6 +505,13 @@ pub struct Tui {
     /// wheel and trackpad input.
     #[serde(default)]
     pub scroll_invert: bool,
+
+    /// When `true`, the input box is rendered without a background color so it
+    /// blends with the terminal background. Useful on dark or pure-black terminal
+    /// themes where the default subtle gray fill feels visually intrusive.
+    /// Defaults to `false`.
+    #[serde(default)]
+    pub transparent_input_background: bool,
 }
 
 const fn default_true() -> bool {

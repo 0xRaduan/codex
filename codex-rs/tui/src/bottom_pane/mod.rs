@@ -98,6 +98,7 @@ pub(crate) struct BottomPaneParams {
     pub(crate) disable_paste_burst: bool,
     pub(crate) animations_enabled: bool,
     pub(crate) skills: Option<Vec<SkillMetadata>>,
+    pub(crate) transparent_input_background: bool,
 }
 
 impl BottomPane {
@@ -111,6 +112,7 @@ impl BottomPane {
             disable_paste_burst,
             animations_enabled,
             skills,
+            transparent_input_background,
         } = params;
         let mut composer = ChatComposer::new(
             has_input_focus,
@@ -120,6 +122,7 @@ impl BottomPane {
             disable_paste_burst,
         );
         composer.set_skill_mentions(skills);
+        composer.set_transparent_input_background(transparent_input_background);
 
         Self {
             composer,
@@ -637,6 +640,7 @@ mod tests {
             disable_paste_burst: false,
             animations_enabled: true,
             skills: Some(Vec::new()),
+            transparent_input_background: false,
         });
         pane.push_approval_request(exec_request(), &features);
         assert_eq!(CancellationEvent::Handled, pane.on_ctrl_c());
@@ -660,6 +664,7 @@ mod tests {
             disable_paste_burst: false,
             animations_enabled: true,
             skills: Some(Vec::new()),
+            transparent_input_background: false,
         });
 
         // Create an approval modal (active view).
@@ -694,6 +699,7 @@ mod tests {
             disable_paste_burst: false,
             animations_enabled: true,
             skills: Some(Vec::new()),
+            transparent_input_background: false,
         });
 
         // Start a running task so the status indicator is active above the composer.
@@ -761,6 +767,7 @@ mod tests {
             disable_paste_burst: false,
             animations_enabled: true,
             skills: Some(Vec::new()),
+            transparent_input_background: false,
         });
 
         // Begin a task: show initial status.
@@ -788,6 +795,7 @@ mod tests {
             disable_paste_burst: false,
             animations_enabled: true,
             skills: Some(Vec::new()),
+            transparent_input_background: false,
         });
 
         // Activate spinner (status view replaces composer) with no live ring.
@@ -819,6 +827,7 @@ mod tests {
             disable_paste_burst: false,
             animations_enabled: true,
             skills: Some(Vec::new()),
+            transparent_input_background: false,
         });
 
         pane.set_task_running(true);
@@ -847,6 +856,7 @@ mod tests {
             disable_paste_burst: false,
             animations_enabled: true,
             skills: Some(Vec::new()),
+            transparent_input_background: false,
         });
 
         pane.set_task_running(true);

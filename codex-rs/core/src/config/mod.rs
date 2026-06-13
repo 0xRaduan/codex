@@ -236,6 +236,11 @@ pub struct Config {
     /// consistently to both mouse wheels and trackpads.
     pub tui_scroll_invert: bool,
 
+    /// When `true`, the input box background is transparent to blend with the terminal.
+    ///
+    /// This is the same `tui.transparent_input_background` value from `config.toml` (see [`Tui`]).
+    pub tui_transparent_input_background: bool,
+
     /// The directory that should be treated as the current working directory
     /// for the session. All relative paths inside the business-logic layer are
     /// resolved against this path.
@@ -1418,6 +1423,11 @@ impl Config {
                 .as_ref()
                 .and_then(|t| t.scroll_wheel_like_max_duration_ms),
             tui_scroll_invert: cfg.tui.as_ref().map(|t| t.scroll_invert).unwrap_or(false),
+            tui_transparent_input_background: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.transparent_input_background)
+                .unwrap_or(false),
             otel: {
                 let t: OtelConfigToml = cfg.otel.unwrap_or_default();
                 let log_user_prompt = t.log_user_prompt.unwrap_or(false);
@@ -1605,6 +1615,7 @@ persistence = "none"
                 scroll_wheel_tick_detect_max_ms: None,
                 scroll_wheel_like_max_duration_ms: None,
                 scroll_invert: false,
+                transparent_input_background: false,
             }
         );
     }
@@ -3211,6 +3222,7 @@ model_verbosity = "high"
                 tui_scroll_wheel_tick_detect_max_ms: None,
                 tui_scroll_wheel_like_max_duration_ms: None,
                 tui_scroll_invert: false,
+                tui_transparent_input_background: false,
                 otel: OtelConfig::default(),
             },
             o3_profile_config
@@ -3294,6 +3306,7 @@ model_verbosity = "high"
             tui_scroll_wheel_tick_detect_max_ms: None,
             tui_scroll_wheel_like_max_duration_ms: None,
             tui_scroll_invert: false,
+            tui_transparent_input_background: false,
             otel: OtelConfig::default(),
         };
 
@@ -3392,6 +3405,7 @@ model_verbosity = "high"
             tui_scroll_wheel_tick_detect_max_ms: None,
             tui_scroll_wheel_like_max_duration_ms: None,
             tui_scroll_invert: false,
+            tui_transparent_input_background: false,
             otel: OtelConfig::default(),
         };
 
@@ -3476,6 +3490,7 @@ model_verbosity = "high"
             tui_scroll_wheel_tick_detect_max_ms: None,
             tui_scroll_wheel_like_max_duration_ms: None,
             tui_scroll_invert: false,
+            tui_transparent_input_background: false,
             otel: OtelConfig::default(),
         };
 
