@@ -1166,9 +1166,16 @@ impl ChatWidget {
                 self.add_to_history(history_cell::FinalMessageSeparator::new(elapsed_seconds));
                 self.needs_final_message_separator = false;
             }
-            self.stream_controller = Some(StreamController::new(
-                self.last_rendered_width.get().map(|w| w.saturating_sub(2)),
-            ));
+            // Do not pre-wrap streamed markdown at the width captured when the
+            // stream started: that width can be stale (e.g. the first render
+            // hasn't happened yet, or the terminal was resized after the last
+            // render) and once a line is pre-wrapped at a narrow width the
+            // later `display_lines` re-wrap can only further break it, never
+            // widen it. By keeping the streamed lines unwrapped, we let
+            // `AgentMessageCell::display_lines(width)` wrap to the actual
+            // available width on every render, so output adapts to the real
+            // terminal width.
+            self.stream_controller = Some(StreamController::new(None));
         }
         if let Some(controller) = self.stream_controller.as_mut()
             && controller.push(&delta)
