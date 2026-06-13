@@ -1245,6 +1245,12 @@ impl ChatComposer {
                 // If there is neither text nor attachments, suppress submission entirely.
                 let has_attachments = !self.attached_images.is_empty();
                 text = text.trim().to_string();
+                // Treat a bare "exit" or "quit" (after trimming) as the exit slash
+                // command, matching shell convention so users don't accidentally send
+                // these as prompts.
+                if !has_attachments && (text == "exit" || text == "quit") {
+                    return (InputResult::Command(SlashCommand::Exit), true);
+                }
                 if let Some((name, _rest)) = parse_slash_name(&text) {
                     let treat_as_plain_text = input_starts_with_space || name.contains('/');
                     if !treat_as_plain_text {
@@ -2837,6 +2843,64 @@ mod tests {
             InputResult::None => panic!("expected Command result for '/init'"),
         }
         assert!(composer.textarea.is_empty(), "composer should be cleared");
+    }
+
+    #[test]
+    fn bare_exit_and_quit_dispatch_exit_command() {
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEvent;
+        use crossterm::event::KeyModifiers;
+
+        for word in ["exit", "quit", "  exit  ", "  quit\t"] {
+            let (tx, _rx) = unbounded_channel::<AppEvent>();
+            let sender = AppEventSender::new(tx);
+            let mut composer = ChatComposer::new(
+                true,
+                sender,
+                false,
+                "Ask Codex to do anything".to_string(),
+                false,
+            );
+            composer.textarea.set_text(word);
+            composer.textarea.set_cursor(word.len());
+
+            let (result, _) =
+                composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+            match result {
+                InputResult::Command(cmd) => assert_eq!(cmd, SlashCommand::Exit),
+                other => panic!("expected Command(Exit) for {word:?}, got {other:?}"),
+            }
+            assert!(composer.textarea.is_empty(), "composer should be cleared");
+        }
+    }
+
+    #[test]
+    fn exit_with_extra_text_submits_as_prompt() {
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEvent;
+        use crossterm::event::KeyModifiers;
+
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let sender = AppEventSender::new(tx);
+        let mut composer = ChatComposer::new(
+            true,
+            sender,
+            false,
+            "Ask Codex to do anything".to_string(),
+            false,
+        );
+        let typed = "exit the function early";
+        composer.textarea.set_text(typed);
+        composer.textarea.set_cursor(typed.len());
+
+        let (result, _) =
+            composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        match result {
+            InputResult::Submitted(text) => assert_eq!(text, typed),
+            other => panic!("expected Submitted, got {other:?}"),
+        }
     }
 
     #[test]
