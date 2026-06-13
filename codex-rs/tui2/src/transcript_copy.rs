@@ -159,15 +159,13 @@ pub(crate) fn selection_to_copy_text(
         // viewport-truncated slice.
         let is_code_block_line = line.style.fg == Some(Color::Cyan);
 
-        // Flatten the line to compute the rightmost non-space column. We use that to:
-        // - avoid copying trailing right-margin padding
-        // - clamp prose selection to the viewport width
+        // Flatten the line once. All copy-text bytes for this line are sliced out of `flat`,
+        // never reconstructed from per-span display-width arithmetic — that's what guarantees
+        // the clipboard receives a valid `&str` rather than a `String` whose bytes happen to be
+        // valid UTF-8 but represent the wrong characters (the CJK-mojibake failure mode).
         let flat = line_to_flat(line);
-        let text_end = if is_code_block_line {
-            last_non_space_col(flat.as_str())
-        } else {
-            last_non_space_col(flat.as_str()).map(|c| c.min(max_x))
-        };
+        let text_end_unclamped = last_non_space_col(flat.as_str());
+        let text_end = text_end_unclamped.map(|c| c.min(max_x));
 
         // Convert selection endpoints into a selection range for this specific visual line:
         // - first line clamps the start column
@@ -184,36 +182,41 @@ pub(crate) fn selection_to_copy_text(
             max_x.saturating_sub(base_x)
         };
 
-        let row_sel_start = base_x.saturating_add(line_start_col).min(max_x);
+        let from_col = base_x.saturating_add(line_start_col).min(max_x);
 
         // For code/preformatted lines, treat "selection ends at the viewport edge" as a special
-        // "copy to end of logical line" case. This prevents narrow terminals from producing
-        // truncated clipboard content when the user drags to the right edge.
-        let row_sel_end = if is_code_block_line && line_end_col >= max_x.saturating_sub(base_x) {
-            u16::MAX
-        } else {
-            base_x.saturating_add(line_end_col).min(max_x)
-        };
-        if row_sel_start > row_sel_end {
-            continue;
-        }
-
-        let selected_line = if let Some(text_end) = text_end {
-            let from_col = row_sel_start.max(base_x);
-            let to_col = row_sel_end.min(text_end);
-            if from_col > to_col {
-                Line::default().style(line.style)
+        // "copy to end of logical line" case (using the unclamped content end). This prevents
+        // narrow terminals from producing truncated clipboard content when the user drags to the
+        // right edge.
+        let to_col_opt: Option<u16> = if is_code_block_line {
+            if line_end_col >= max_x.saturating_sub(base_x) {
+                text_end_unclamped
             } else {
-                slice_line_by_cols(line, from_col, to_col)
+                let end_col = base_x.saturating_add(line_end_col);
+                text_end_unclamped.map(|t| end_col.min(t))
             }
         } else {
-            Line::default().style(line.style)
+            let end_col = base_x.saturating_add(line_end_col).min(max_x);
+            text_end.map(|t| end_col.min(t))
         };
 
-        // Convert the selected `Line` into Markdown source:
-        // - For prose: wrap inline-code spans in backticks.
-        // - For code blocks: return the raw flat text so we preserve indentation/spacing.
-        let line_text = line_to_markdown(&selected_line, is_code_block_line);
+        // Build the copy text by char-boundary slicing the flattened line, then (for prose)
+        // re-emitting Markdown markers based on span styles within the visible byte range.
+        let line_text = match to_col_opt {
+            Some(to_col) if from_col <= to_col => {
+                match byte_range_for_cols(flat.as_str(), from_col, to_col) {
+                    Some(range) => {
+                        if is_code_block_line {
+                            flat[range].to_string()
+                        } else {
+                            line_to_markdown_in_range(line, flat.as_str(), range)
+                        }
+                    }
+                    None => String::new(),
+                }
+            }
+            _ => String::new(),
+        };
 
         // Track transitions into/out of code/preformatted runs and emit triple-backtick fences.
         // We always separate a code run from prior prose with a newline.
@@ -372,60 +375,45 @@ fn byte_range_for_cols(flat: &str, start_col: u16, end_col: u16) -> Option<std::
     }
 }
 
-/// Slice a styled `Line` by display columns, preserving per-span style.
+/// Re-emit Markdown source markers (backticks) around inline-code spans within the visible
+/// byte range of `flat`, char-boundary slicing `flat` rather than each span's content.
 ///
-/// This is the core "selection → styled substring" helper used before Markdown re-encoding. It
-/// avoids mixing styles across spans by slicing each contributing span independently, then
-/// reassembling them into a new `Line` with the original line-level style.
-fn slice_line_by_cols(line: &Line<'static>, start_col: u16, end_col: u16) -> Line<'static> {
-    // `Line` spans store independent string slices with their own styles. To slice by columns while
-    // preserving styling, we:
-    // 1) Flatten the line and compute the desired UTF-8 byte range in the flattened string.
-    // 2) Compute each span's byte range within the flattened string.
-    // 3) Intersect the selection range with each span range and slice per-span, preserving styles.
-    let flat = line_to_flat(line);
-    let mut span_bounds: Vec<(std::ops::Range<usize>, ratatui::style::Style)> = Vec::new();
+/// `flat` must be the concatenation of `line.spans[i].content` in order (i.e. what
+/// [`line_to_flat`] returns) and `range` must be a UTF-8 char boundary range within it (which
+/// [`byte_range_for_cols`] guarantees by walking `char_indices()`). Under those invariants every
+/// `&flat[visible_start..visible_end]` slice below is on a char boundary and we never construct
+/// clipboard bytes from a per-span byte cut — eliminating the CJK-mojibake failure mode.
+fn line_to_markdown_in_range(
+    line: &Line<'_>,
+    flat: &str,
+    range: std::ops::Range<usize>,
+) -> String {
+    let mut out = String::with_capacity(range.len());
     let mut acc = 0usize;
-    for s in &line.spans {
-        let start = acc;
-        let text = s.content.as_ref();
-        acc += text.len();
-        span_bounds.push((start..acc, s.style));
-    }
-
-    let Some(range) = byte_range_for_cols(flat.as_str(), start_col, end_col) else {
-        return Line::default().style(line.style);
-    };
-
-    // Translate the flattened byte range back into (span-local) slices.
-    let start_byte = range.start;
-    let end_byte = range.end;
-    let mut spans: Vec<ratatui::text::Span<'static>> = Vec::new();
-    for (i, (r, style)) in span_bounds.iter().enumerate() {
-        let s = r.start;
-        let e = r.end;
-        if e <= start_byte {
+    let mut in_code = false;
+    for span in &line.spans {
+        let span_start = acc;
+        let span_end = acc + span.content.len();
+        acc = span_end;
+        if span_end <= range.start {
             continue;
         }
-        if s >= end_byte {
+        if span_start >= range.end {
             break;
         }
-        let seg_start = start_byte.max(s);
-        let seg_end = end_byte.min(e);
-        if seg_end > seg_start {
-            let local_start = seg_start - s;
-            let local_end = seg_end - s;
-            let content = line.spans[i].content.as_ref();
-            spans.push(ratatui::text::Span {
-                style: *style,
-                content: content[local_start..local_end].to_string().into(),
-            });
+        let visible_start = range.start.max(span_start);
+        let visible_end = range.end.min(span_end);
+        let is_code = span_is_inline_code(span);
+        if is_code != in_code {
+            out.push('`');
+            in_code = is_code;
         }
-        if e >= end_byte {
-            break;
-        }
+        out.push_str(&flat[visible_start..visible_end]);
     }
-    Line::from(spans).style(line.style)
+    if in_code {
+        out.push('`');
+    }
+    out
 }
 
 /// Whether a span should be treated as "inline code" when reconstructing Markdown.
@@ -440,35 +428,6 @@ fn span_is_inline_code(span: &Span<'_>) -> bool {
             .style
             .add_modifier
             .contains(ratatui::style::Modifier::UNDERLINED)
-}
-
-/// Convert a selected, styled `Line` back into Markdown-ish source text.
-///
-/// - For prose: wraps runs of inline-code spans in backticks to preserve the source marker.
-/// - For code blocks: emits the raw flat text (no additional escaping), since the entire run will
-///   be wrapped in triple-backtick fences by the caller.
-fn line_to_markdown(line: &Line<'static>, is_code_block: bool) -> String {
-    if is_code_block {
-        return line_to_flat(line);
-    }
-
-    let mut out = String::new();
-    let mut in_code = false;
-    for span in &line.spans {
-        let is_code = span_is_inline_code(span);
-        if is_code && !in_code {
-            out.push('`');
-            in_code = true;
-        } else if !is_code && in_code {
-            out.push('`');
-            in_code = false;
-        }
-        out.push_str(span.content.as_ref());
-    }
-    if in_code {
-        out.push('`');
-    }
-    out
 }
 
 #[cfg(test)]
@@ -666,26 +625,6 @@ mod tests {
     }
 
     #[test]
-    fn slice_line_by_cols_preserves_span_styles() {
-        let line = Line::from(vec![
-            "• ".into(),
-            "Hello".red(),
-            " ".into(),
-            "world".green(),
-        ]);
-
-        // Slice "llo wo" (crosses span boundaries).
-        let sliced = slice_line_by_cols(&line, 4, 9);
-        assert_eq!(line_to_flat(&sliced), "llo wo");
-        assert_eq!(sliced.spans.len(), 3);
-        assert_eq!(sliced.spans[0].content.as_ref(), "llo");
-        assert_eq!(sliced.spans[0].style.fg, Some(Color::Red));
-        assert_eq!(sliced.spans[1].content.as_ref(), " ");
-        assert_eq!(sliced.spans[2].content.as_ref(), "wo");
-        assert_eq!(sliced.spans[2].style.fg, Some(Color::Green));
-    }
-
-    #[test]
     fn span_is_inline_code_excludes_underlined_cyan() {
         let inline_code = Span::from("x").style(Style::new().fg(Color::Cyan));
         assert!(span_is_inline_code(&inline_code));
@@ -695,17 +634,6 @@ mod tests {
 
         let other = Span::from("x").style(Style::new().fg(Color::Green));
         assert!(!span_is_inline_code(&other));
-    }
-
-    #[test]
-    fn line_to_markdown_wraps_contiguous_inline_code_spans() {
-        let line = Line::from(vec![
-            "Use ".into(),
-            Span::from("foo").style(Style::new().fg(Color::Cyan)),
-            Span::from("()").style(Style::new().fg(Color::Cyan)),
-            " now".into(),
-        ]);
-        assert_eq!(line_to_markdown(&line, false), "Use `foo()` now");
     }
 
     #[test]
@@ -797,5 +725,91 @@ mod tests {
             .expect("expected text");
 
         assert_eq!(out, "```\n    0123\n```");
+    }
+
+    #[test]
+    fn copy_selection_preserves_cjk_across_soft_wrap() {
+        // Two wrapped visual lines for one logical CJK sentence:
+        //   "• 我建议"
+        //   "  这样做"
+        // The wrap boundary has no whitespace, so the joiner is the empty string,
+        // and copy must re-join without inserting any separator.
+        let lines = vec![
+            Line::from(vec!["• ".into(), "我建议".into()]),
+            Line::from(vec!["  ".into(), "这样做".into()]),
+        ];
+        let joiner_before = vec![None, Some(String::new())];
+        let out = selection_to_copy_text(
+            &lines,
+            &joiner_before,
+            TranscriptSelectionPoint::new(0, 0),
+            TranscriptSelectionPoint::new(1, 100),
+            0,
+            lines.len(),
+            20,
+        )
+        .expect("expected text");
+        assert_eq!(out, "我建议这样做");
+    }
+
+    #[test]
+    fn copy_selection_preserves_cjk_partial_start_and_end() {
+        // Partial selection that starts mid-glyph on line 0 and ends mid-glyph on
+        // line 1. Wide-glyph inclusion semantics (include the glyph if either edge
+        // intersects it) must still produce valid UTF-8.
+        let lines = vec![
+            Line::from(vec!["• ".into(), "我建议".into()]),
+            Line::from(vec!["  ".into(), "这样做".into()]),
+        ];
+        let joiner_before = vec![None, Some(String::new())];
+        let out = selection_to_copy_text(
+            &lines,
+            &joiner_before,
+            TranscriptSelectionPoint::new(0, 3), // right half of "建" (content col 3)
+            TranscriptSelectionPoint::new(1, 0), // left half of "这" (content col 0)
+            0,
+            lines.len(),
+            20,
+        )
+        .expect("expected text");
+        assert_eq!(out, "建议这");
+    }
+
+    #[test]
+    fn copy_selection_for_cells_handles_long_wrapped_cjk_message() {
+        // Drives the real entry point used by App::copy_transcript_selection.
+        // A single AgentMessageCell whose message wraps to many visual lines
+        // because each CJK char is 2 cols and the viewport width is 20.
+        use crate::history_cell::AgentMessageCell;
+        use std::sync::Arc;
+
+        let body = "我建议你做这件事情来解决问题".repeat(8); // long
+        let cell = AgentMessageCell::new(vec![Line::from(body.clone())], true);
+        let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(cell)];
+
+        let width: u16 = 20;
+        // Build the wrapped transcript so we know the last visual line index.
+        let transcript = crate::transcript_render::build_wrapped_transcript_lines(&cells, width);
+        let last = transcript.lines.len().saturating_sub(1);
+
+        let selection = TranscriptSelection {
+            anchor: Some(TranscriptSelectionPoint::new(0, 0)),
+            head: Some(TranscriptSelectionPoint::new(last, u16::MAX)),
+        };
+        let out =
+            selection_to_copy_text_for_cells(&cells, selection, width).expect("expected text");
+
+        // Critical assertions:
+        // 1. The copied string contains no replacement chars.
+        assert!(!out.contains('\u{FFFD}'));
+        // 2. No "double UTF-8" mojibake: the U+00C2 / U+00C3 lead bytes that
+        //    would appear if UTF-8 bytes were re-encoded through Latin-1 must
+        //    not be present in a CJK-only message.
+        assert!(!out.contains('\u{00C2}'));
+        assert!(!out.contains('\u{00C3}'));
+        // 3. Round-trip: stripping the soft-wrap newlines/joiners yields the
+        //    original message (no characters lost or added). Soft-wrapped
+        //    CJK uses empty joiners, so the rejoined text equals the source.
+        assert_eq!(out.replace('\n', ""), body);
     }
 }
